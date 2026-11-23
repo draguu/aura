@@ -5803,7 +5803,7 @@ function audioBreakdown(p, t, target, edited) {
   return { items, total: items.reduce((s, i) => s + i.quote, 0) };
 }
 
-function clientSplit(p, t) {
+function clientSplitBase(p, t) {
   const askPct = Math.max(0, p.clientProfitPct || 0);
   const sepAudio = !!t.audioSeparate;
   const total = Math.round(sepAudio ? t.sellMain : t.sell);
@@ -5913,7 +5913,7 @@ function clientSplit(p, t) {
       const scaled = roundSalary(m.salary * factor);
       salary = factor > 1 ? Math.max(salary, scaled) : scaled;
     }
-    return Object.assign(member(m.role, m.count, mo, salary, m.salary * m.count * mo, edited(m)), { flex: !fixed(m) });
+    return Object.assign(member(m.role, m.count, mo, salary, m.salary * m.count * mo, edited(m)), { flex: !fixed(m), id: m.id });
   }).filter(i => i.cost > 0 || i.quote > 0);
 
   const flexTeamQuote = teamItems.filter(i => i.flex).reduce((s, i) => s + i.quote, 0);
@@ -5926,7 +5926,7 @@ function clientSplit(p, t) {
   if (left > 0 && teamItems.length > 0 && !allRoles.some(r => /coordinator/i.test(r))) {
     const salary = Math.min(COORDINATOR_SALARY, roundSalary(left / dl));
     if (salary >= 20000) {
-      added.push(member('Project Coordinator', 1, dl, salary, 0));
+      added.push(Object.assign(member('Project Coordinator', 1, dl, salary, 0), { auto: true }));
       left -= salary * dl;
     }
   }
@@ -5974,6 +5974,129 @@ function clientSplit(p, t) {
     realPct: baseMain > 0 ? ((total - baseMain) / baseMain) * 100 : 0,
     belowCost: subtotal < baseMain - 1
   };
+}
+
+function memberItem(label, count, mo, salary, cost, edited) {
+  return {
+    label, count, months: mo, salary, cost, edited: !!edited,
+    quote: salary * count * mo,
+    detail: `${count} × ${inrFull(salary)} / month · ${splitPlural(mo, 'month', 'months')}`,
+    short: `${count} × ${inrFull(salary)}/mo × ${mo} mo`
+  };
+}
+
+/**
+ * The client quote. The automatic split (clientSplitBase) is built first,
+ * without any "Edit quote" changes. The edits are then laid on top: edited
+ * salaries and line amounts replace their figures, and extra roles and items
+ * are added in their departments. The profit line stays the same, so
+ * whatever the edits add goes straight onto the total, as extra profit.
+ */
+function clientSplit(p, t) {
+  const base = clientSplitBase(Object.assign({}, p, { quoteLines: {}, quoteSalaries: {}, quoteRoles: [], quoteExtras: [] }), t);
+  const ov = p.quoteLines || {};
+  const has = k => typeof ov[k] === 'number' && ov[k] >= 0;
+  const salOv = p.quoteSalaries || {};
+  const clone = l => l && Object.assign({}, l, { items: l.items ? l.items.map(i => Object.assign({}, i)) : [] });
+  const sumItems = l => l.items.reduce((s, i) => s + i.quote, 0);
+
+  let lines = base.lines.map(clone);
+  const addon = clone(base.addon);
+  const byKey = {};
+  lines.forEach(l => { byKey[l.key] = l; });
+  const lineFor = (key, label) => {
+    if (!byKey[key]) { byKey[key] = { key, label, cost: 0, quote: 0, items: [] }; lines.push(byKey[key]); }
+    return byKey[key];
+  };
+  const audioLine = () => addon || lineFor('audio', 'Audio');
+  const typedRoles = (p.quoteRoles || []).filter(r => r.salary > 0);
+
+  // 1. Edited salaries
+  if (byKey.team) {
+    const team = byKey.team;
+    team.items = team.items.map(i => i.id !== undefined && typeof salOv[i.id] === 'number'
+      ? Object.assign(memberItem(i.label, i.count, i.months, Math.round(salOv[i.id]), i.cost, true), { id: i.id })
+      : i);
+    // A coordinator typed by the user replaces the automatic one; its amount moves to overhead
+    const auto = team.items.find(i => i.auto);
+    if (auto && typedRoles.some(r => /coordinator/i.test(r.role))) {
+      team.items = team.items.filter(i => i !== auto);
+      lineFor('overhead', 'Studio overhead').quote += auto.quote;
+    }
+    team.quote = sumItems(team);
+    team.edited = team.items.some(i => i.edited);
+  }
+
+  // 2. Edited line amounts
+  ['overhead', 'ip', 'ai', 'aivo', 'audio'].forEach(k => {
+    if (!has(k)) return;
+    const amt = Math.round(ov[k]);
+    if (k === 'audio') {
+      const l = audioLine();
+      l.items = audioBreakdown(p, t, amt, true).items;
+      l.quote = amt;
+      l.edited = true;
+      return;
+    }
+    const l = lineFor(k, { overhead: 'Studio overhead', ip: 'IP charges', ai: 'AI', aivo: 'AI VO' }[k]);
+    const c = sumItems(l);
+    if (c > 0) {
+      let acc = 0;
+      l.items.forEach((it, idx) => {
+        it.quote = idx === l.items.length - 1 ? amt - acc : Math.round((it.quote / c) * amt);
+        acc += it.quote;
+      });
+    } else {
+      l.items = [];
+    }
+    l.quote = amt;
+    l.edited = true;
+  });
+
+  // 3. Extra roles and items, in their departments
+  const place = (dept, item) => {
+    let l;
+    if (dept === 'team') l = lineFor('team', 'Team');
+    else if (dept === 'audio') l = audioLine();
+    else { l = lineFor('dept:' + dept, DEPTS[dept].title); l.sub = DEPTS[dept].sub; }
+    l.items.push(item);
+    l.quote += item.quote;
+    l.edited = true;
+  };
+  typedRoles.forEach(r => place(DEPTS[r.dept] ? r.dept : 'team',
+    memberItem(r.role.trim() || 'Team member', r.count, r.months, Math.round(r.salary), 0, true)));
+  (p.quoteExtras || []).filter(x => x.amount > 0).forEach(x => {
+    const amt = Math.round(x.amount);
+    if (x.dept === 'own' || !DEPTS[x.dept]) {
+      lines.push({ key: 'extra:' + x.id, label: x.name.trim() || 'Additional item', sub: x.note.trim(), cost: 0, quote: amt, edited: true, items: [] });
+    } else {
+      place(x.dept, { label: x.name.trim() || 'Additional item', detail: x.note.trim(), short: x.note.trim(), cost: 0, quote: amt, edited: true });
+    }
+  });
+
+  // Keep the usual section order
+  const rank = k => k === 'team' ? 0 : k.startsWith('dept:') ? 1 + DEPT_LINES.indexOf(k.slice(5)) / 10
+    : k === 'overhead' ? 2 : k === 'audio' ? 3 : k === 'ip' ? 4 : k === 'ai' ? 5 : k === 'aivo' ? 6 : 7;
+  lines = lines.filter(l => l.cost > 0 || l.quote > 0).map((l, i) => [l, i])
+    .sort((a, b) => rank(a[0].key) - rank(b[0].key) || a[1] - b[1]).map(x => x[0]);
+
+  const subtotal = lines.reduce((s, l) => s + l.quote, 0);
+  const profit = base.profit;
+  const total = subtotal + profit;
+  const deltaMain = total - base.total;
+  const deltaAddon = addon ? addon.quote - base.addon.quote : 0;
+  const baseMain = base.total - base.realProfit;
+  const realProfit = total - baseMain;
+  return Object.assign({}, base, {
+    lines, addon, subtotal, profit, total,
+    grandTotal: total + (addon ? addon.quote : 0),
+    deltaMain, deltaAddon, delta: deltaMain + deltaAddon,
+    edits: countQuoteEdits(p),
+    showPct: subtotal > 0 ? (profit / subtotal) * 100 : 0,
+    realProfit,
+    realPct: baseMain > 0 ? (realProfit / baseMain) * 100 : 0,
+    baseRealPct: base.realPct
+  });
 }
 
 function compute(p) {
@@ -6736,12 +6859,16 @@ function render() {
   out('subsMatch', `Set both to the ${t.dl}-month deadline`);
   out('aiHint', `Video ${usd(a.videoUsd)} + subscriptions ${usd(a.subsUsd)} = ${usd(a.usd)}, which is ${inr(a.inr)}. Credits are priced at $${AI_PACKAGE.usd} for ${AI_PACKAGE.credits.toLocaleString('en-IN')}.`);
 
-  // Summary
-  out('sell', inr(t.sellMain));
-  out('sellExact', inrFull(t.sellMain));
-  out('sellSub', `${inrUnit(t.sellMainPerMin)} per minute${t.isSeries && s.episodes > 0 ? ' · ' + inr(t.sellMainPerEp) + ' per episode' : ''}${t.audioSeparate ? ', without audio' : ''}`);
+  // Summary: the price is the quote total, so anything added in "Edit quote" counts
+  const sp = clientSplit(s, t);
+  const perMinQ = t.totalMins > 0 ? sp.total / t.totalMins : 0;
+  const perEpQ = t.isSeries && s.episodes > 0 ? sp.total / s.episodes : 0;
+  out('sell', inr(sp.total));
+  out('sellExact', inrFull(sp.total));
+  out('sellSub', `${inrUnit(perMinQ)} per minute${perEpQ ? ' · ' + inr(perEpQ) + ' per episode' : ''}${sp.addon ? ', without audio' : ''}` +
+    (sp.delta ? ` · includes ${inr(sp.delta)} from quote edits` : ''));
   out('cost', inr(t.baseCost));
-  out('profit', inr(t.profit));
+  out('profit', inr(t.profit + sp.delta));
   out('burn', inr(t.burnMo));
   out('lineTeam', inr(t.teamCost));
   out('lineOverhead', inr(t.overheadTotal));
@@ -6752,8 +6879,9 @@ function render() {
   outs.get('lineAiVo').forEach(el => { el.parentElement.hidden = !t.aiVo.on; });
   out('lineCost', inr(t.baseCost));
   out('costSub', `${inrUnit(t.costPerMin)} per minute${t.isSeries && s.episodes > 0 ? ' · ' + inr(t.costPerEp) + ' per episode' : ''} · ${plural(t.dl, 'month')}`);
+  const commission = sp.grandTotal * (t.commPct / 100);
   out('commissionNote', t.commPct > 0
-    ? `Commission <strong>${inr(t.commission)}</strong> · the studio receives <strong>${inr(t.net)}</strong>`
+    ? `Commission <strong>${inr(commission)}</strong> · the studio receives <strong>${inr(sp.grandTotal - commission)}</strong>`
     : '', true);
 
   const pace = root.querySelector('#ppPace');
@@ -6771,9 +6899,8 @@ function render() {
   }
 
   out('barCost', inr(t.baseCost));
-  out('barSell', inr(t.sellMain));
+  out('barSell', inr(sp.total));
 
-  const sp = clientSplit(s, t);
   out('sellAddon', sp.addon
     ? `+ Audio add-on (optional) <strong>${inrFull(sp.addon.quote)}</strong><br>With audio <strong>${inrFull(sp.grandTotal)}</strong>`
     : '', true);
@@ -6792,20 +6919,20 @@ function render() {
   const rowsHtml = sp.lines.map(rowHtml).join('');
   const addonHtml = sp.addon
     ? `<tr class="addon-head"><td colspan="3">Optional add-on</td></tr>` + rowHtml(sp.addon) +
-      `<tr class="total"><td>Total with audio</td><td>${inr(t.sell)}</td><td>${inr(sp.grandTotal)}</td></tr>`
+      `<tr class="total"><td>Total with audio</td><td>${inr(t.sell + sp.delta)}</td><td>${inr(sp.grandTotal)}</td></tr>`
     : '';
   out('splitRows', rowsHtml +
     `<tr class="sub"><td>Subtotal</td><td>${inr(t.baseCostMain)}</td><td>${inr(sp.subtotal)}</td></tr>` +
     `<tr class="profit"><td>Profit (${pct(Math.round(sp.showPct))})</td><td>${inr(sp.realProfit)}</td><td>${inr(sp.profit)}</td></tr>` +
-    `<tr class="total"><td>${sp.addon ? 'Total without audio' : 'Total'}</td><td>${inr(t.sellMain)}</td><td>${inr(sp.total)}</td></tr>` + addonHtml, true);
-  const editsNote = sp.edits ? ' Amounts you edited are in purple.' : '';
-  out('splitNote', t.baseCost <= 0 && !sp.edits ? '' : !sp.exact && sp.realPct < sp.askPct
-    ? `<span class="warn">Your real profit is only ${pct(sp.realPct)} on costs, so the quote can't show ${pct(sp.askPct)}.</span> Founder salaries, AI and IP stay at real cost, so the most it can show is ${pct(Math.round(sp.showPct * 10) / 10)}. Raise your profit margin or lower the profit shown.`
+    `<tr class="total"><td>${sp.addon ? 'Total without audio' : 'Total'}</td><td>${inr(t.sellMain + sp.deltaMain)}</td><td>${inr(sp.total)}</td></tr>` + addonHtml, true);
+  const editsNote = sp.edits ? ` Amounts you edited are in purple${sp.delta ? `; your edits add ${inrFull(sp.delta)} to the total` : ''}.` : '';
+  out('splitNote', t.baseCost <= 0 && !sp.edits ? '' : !sp.exact && sp.baseRealPct < sp.askPct
+    ? `<span class="warn">Your real profit is only ${pct(sp.baseRealPct)} on costs, so the quote can't show ${pct(sp.askPct)}.</span> Founder salaries, AI and IP stay at real cost, so the most it can show is ${pct(Math.round(sp.showPct * 10) / 10)}. Raise your profit margin or lower the profit shown.${editsNote}`
     : !sp.exact
     ? `<span class="warn">Your edits don't leave room for exactly ${pct(sp.askPct)} profit, so the quote shows ${pct(Math.round(sp.showPct * 10) / 10)}.</span> ` +
       (sp.overheadAuto ? 'Lower some of the edited amounts to bring it back.' : 'Clear the Studio overhead amount so it can balance the quote.')
     : sp.belowCost
-      ? `<span class="warn">This shows more profit than you actually make (${pct(sp.realPct)} on costs), so the quote lines add up to less than your real costs.</span>`
+      ? `<span class="warn">This shows more profit than you actually make (${pct(sp.baseRealPct)} on costs), so the quote lines add up to less than your real costs.</span>${editsNote}`
       : `Your real profit is <strong>${pct(sp.realPct)}</strong> on costs. ${inr(sp.hidden)} is placed in the quote${Math.round(sp.salaryRisePct) > 0 ? ': salaries up ' + pct(Math.round(sp.salaryRisePct)) + ',' : ':'}` +
         `${sp.added.length ? ' ' + sp.added.map(i => i.label + (i.count > 1 ? ' (' + i.count + ')' : '')).join(' and ') + ' added to the team,' : ''} the rest in ${[sp.overheadAuto ? 'overhead' : '', state.quoteLines.audio === undefined && !state.clientAudioAtCost && !t.audioSeparate ? 'audio' : ''].filter(Boolean).join(' and ') || 'the profit line'}.${editsNote}`, true);
   out('qeditSum', sp.edits ? plural(sp.edits, 'edit') : '');
@@ -6951,6 +7078,7 @@ function renderSaved() {
   box.innerHTML = plans.map(b => {
     const p = normalize(b);
     const t = compute(p);
+    const sq = clientSplit(p, t);
     const created = b.createdAt ? new Date(b.createdAt) : null;
     const date = created && !isNaN(created) ? created.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
     const scope = t.isSeries ? `${plural(p.episodes, 'episode')} × ${p.epMins} min` : `${t.totalMins} min movie`;
@@ -6960,9 +7088,9 @@ function renderSaved() {
           <div class="pp-plan-name">${esc(p.projectName)}</div>
           <div class="pp-hint">${date ? 'Saved ' + date : ''}</div>
         </div>
-        <div class="pp-plan-meta">${scope} · ${plural(t.dl, 'month')}<br>${inrUnit(t.sellPerMin)} per minute</div>
+        <div class="pp-plan-meta">${scope} · ${plural(t.dl, 'month')}<br>${inrUnit(t.totalMins > 0 ? sq.grandTotal / t.totalMins : 0)} per minute</div>
         <div class="pp-plan-foot">
-          <span class="pp-plan-price">${inr(t.sell)}</span>
+          <span class="pp-plan-price">${inr(sq.grandTotal)}</span>
           <span class="pp-row-end">
             <button type="button" class="btn btn-secondary btn-sm" data-act="load" data-id="${esc(b.id)}">Load</button>
             <button type="button" class="pp-icon-btn" data-act="delete" data-id="${esc(b.id)}" aria-label="Delete ${esc(p.projectName)}">
@@ -7276,6 +7404,7 @@ const SHEET_WIDTH = 820;
 const SHEET_FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
 function internalSheet(t) {
+  const sq = clientSplit(state, t);
   const s = state;
   const cap = 'font-size:10px;text-transform:uppercase;color:#94a3b8;letter-spacing:0.05em;margin-bottom:4px;';
   const box = 'background:#1e293b;border-radius:8px;padding:14px;border:1px solid #334155;';
@@ -7332,8 +7461,8 @@ function internalSheet(t) {
 
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:24px;">
         ${kpi('Base production cost', inr(t.baseCost), '#f59e0b', `${inrUnit(t.costPerMin)} / min`)}
-        ${kpi('Target selling price', inr(t.sellMain), '#38bdf8', t.audioSeparate ? `+ audio add-on ${inr(t.audioPrice)}` : `${inrUnit(t.sellPerMin)} / min`)}
-        ${kpi(`Project profit (${t.profitPct}%)`, inr(t.profit), '#10b981', 'Margin markup')}
+        ${kpi('Target selling price', inr(sq.total), '#38bdf8', sq.addon ? `+ audio add-on ${inr(sq.addon.quote)}` : `${inrUnit(t.totalMins > 0 ? sq.total / t.totalMins : 0)} / min`)}
+        ${kpi(`Project profit (${t.profitPct}%)`, inr(t.profit + sq.delta), '#10b981', sq.delta ? `Includes ${inr(sq.delta)} from quote edits` : 'Margin markup')}
         ${kpi('Monthly burn rate', inr(t.burnMo), '#ffffff', `Team ${inr(t.teamMo)} + overhead ${inr(t.overheadMo)}`)}
       </div>
 
@@ -7450,8 +7579,8 @@ function clientSheet(t) {
     </div>`;
 
   const perUnit = [
-    t.isSeries && s.episodes > 0 ? `${inr(t.sellMainPerEp)} per episode` : '',
-    `${inrUnit(t.sellMainPerMin)} per minute`
+    t.isSeries && s.episodes > 0 ? `${inr(sp.total / s.episodes)} per episode` : '',
+    `${inrUnit(t.totalMins > 0 ? sp.total / t.totalMins : 0)} per minute`
   ].filter(Boolean).join(' · ');
 
   return `
