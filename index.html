@@ -3176,6 +3176,31 @@ textarea.form-control {
   text-align: left;
 }
 
+
+/* Proposal options row */
+.pp-modal-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+}
+
+.pp-modal-tabs .pp-seg {
+  flex: 1 1 280px;
+}
+
+.pp-modal-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 </style>
 </head>
 <body>
@@ -5495,6 +5520,7 @@ function defaults() {
     audioSeparate: true,
     clientSalaryCapPct: 50,
     proposalMode: 'normal',
+    proposalShowProfit: true,
     quoteLines: {},
     quoteSalaries: {},
     quoteRoles: [],
@@ -5897,7 +5923,7 @@ function clientSplit(p, t) {
   // Project Coordinator and QC team for what is still left
   const added = [];
   const allRoles = active.map(m => m.role).concat(allRolesTyped.map(r => r.label));
-  if (left > 0 && !allRoles.some(r => /coordinator/i.test(r))) {
+  if (left > 0 && teamItems.length > 0 && !allRoles.some(r => /coordinator/i.test(r))) {
     const salary = Math.min(COORDINATOR_SALARY, roundSalary(left / dl));
     if (salary >= 20000) {
       added.push(member('Project Coordinator', 1, dl, salary, 0));
@@ -5925,7 +5951,7 @@ function clientSplit(p, t) {
 
   // Overhead takes the rest (as a round figure), unless the user fixed it
   const othersTotal = others.reduce((s, l) => s + l.quote, 0);
-  const overheadQuote = overheadAuto ? roundOverhead(target - othersTotal) : overheadFixed;
+  const overheadQuote = overheadAuto ? (p._hideProfit ? Math.max(0, target - othersTotal) : roundOverhead(target - othersTotal)) : overheadFixed;
   const overheadLine = { key: 'overhead', label: 'Studio overhead', cost: t.overheadTotal, quote: overheadQuote, edited: !overheadAuto };
   const lines = [others[0]].concat(deptLines, [overheadLine], others.slice(1 + deptLines.length))
     .filter(l => l.cost > 0 || l.quote > 0);
@@ -7374,7 +7400,10 @@ const P = {
 
 function clientSheet(t) {
   const s = state;
-  const sp = clientSplit(s, t);
+  // Without a profit line, the profit is folded into the cost lines (as if
+  // 0% were shown), so the lines still add up to the total.
+  const showProfit = s.proposalShowProfit !== false;
+  const sp = clientSplit(showProfit ? s : Object.assign({}, s, { clientProfitPct: 0, _hideProfit: true }), t);
   const detailed = s.proposalMode === 'detailed';
   const date = new Date().toLocaleDateString('en-IN', { year: 'numeric', month: 'long', day: 'numeric' });
   const scope = t.isSeries ? `${s.episodes} episodes × ${s.epMins} min` : 'Feature film';
@@ -7455,12 +7484,13 @@ function clientSheet(t) {
         <div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:${P.faint};margin-bottom:6px;">Investment breakdown</div>
         ${sp.lines.map(section).join('')}
 
+        ${showProfit ? `
         <div style="display:flex;justify-content:flex-end;border-top:1px solid ${P.line};padding-top:14px;">
           <div style="width:330px;">
             ${sumRow('Subtotal', sp.subtotal)}
             ${sumRow(`Studio profit (${pct(Math.round(sp.showPct))})`, sp.profit)}
           </div>
-        </div>
+        </div>` : `<div style="border-top:1px solid ${P.line};"></div>`}
 
         <div style="margin-top:16px;background:${P.ink};border-radius:12px;padding:22px 26px;display:flex;justify-content:space-between;align-items:center;gap:16px;">
           <div>
@@ -7560,7 +7590,10 @@ function openExport(kind) {
       ${kind === 'client' ? `<div class="pp-modal-tabs"><div class="pp-seg" data-proposal>
         <button type="button" data-val="normal">Normal proposal</button>
         <button type="button" data-val="detailed">Detailed proposal</button>
-      </div></div>` : ''}
+      </div>
+      <label class="pp-modal-opt"><span>Show studio profit</span>
+        <span class="pp-switch"><input type="checkbox" data-proposal-profit ${state.proposalShowProfit !== false ? 'checked' : ''} aria-label="Show studio profit on the proposal"><span></span></span>
+      </label></div>` : ''}
       <div class="pp-modal-body">${kind === 'client' ? clientSheet(t) : internalSheet(t)}</div>
       <div class="pp-modal-foot">
         <button type="button" class="btn btn-secondary" data-export="jpg">Download image</button>
@@ -7568,6 +7601,12 @@ function openExport(kind) {
       </div>
     </div>`;
 
+  modal.addEventListener('change', e => {
+    if (!e.target.matches('[data-proposal-profit]')) return;
+    state.proposalShowProfit = e.target.checked;
+    modal.querySelector('.pp-modal-body').innerHTML = clientSheet(compute(state));
+    queueDraftSave();
+  });
   modal.addEventListener('click', e => {
     if (e.target === modal || e.target.closest('[data-x]')) { closeExport(); return; }
     const modeBtn = e.target.closest('[data-proposal] button');
