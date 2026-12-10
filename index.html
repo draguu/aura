@@ -3109,6 +3109,10 @@ textarea.form-control {
   background-color: var(--bg-primary);
 }
 
+.pp-addl.off > :not(.pp-qitem-top) {
+  opacity: 0.45;
+}
+
 .pp-qitem-top {
   display: flex;
   align-items: center;
@@ -4056,6 +4060,11 @@ const __mod_utils = (() => {
  * @param {string} currencyCode - Standard currency code (USD, EUR, GBP, INR, etc.)
  * @returns {string}
  */
+// Round money to 2 decimals (paise / cents), avoiding 1.005-style float errors
+function roundMoney(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
 function formatCurrency(amount, currencyCode = 'USD') {
   const formats = {
     USD: { locale: 'en-US', symbol: '$' },
@@ -4409,7 +4418,7 @@ function formatCompact(value) {
   return '$' + value;
 }
 
-return { formatCurrency, formatDate, generateId, printInvoice, exportInvoicesToCSV, exportDatabaseBackup, drawRevenueChart };
+return { formatCurrency, roundMoney, formatDate, generateId, printInvoice, exportInvoicesToCSV, exportDatabaseBackup, drawRevenueChart };
 })();
 
 /* ===== catalog.js ===== */
@@ -4593,7 +4602,7 @@ const __mod_invoice_editor = (() => {
    v4 — Complete rewrite with all features
    ========================================================================== */
 
-const { formatCurrency, formatDate, generateId, printInvoice } = __mod_utils;
+const { formatCurrency, roundMoney, formatDate, generateId, printInvoice } = __mod_utils;
 const { populateClientSelector, openClientModal } = __mod_catalog;
 
 let currentAppState = null;
@@ -4909,7 +4918,7 @@ function updateRowTotal(rowElement) {
   const qty = qtyVal === '' ? 1 : (parseFloat(qtyVal) || 0);
   const rate = parseFloat(rowElement.querySelector('.item-rate-input').value) || 0;
   const currency = currencySelect.value;
-  rowElement.querySelector('.item-row-total').textContent = formatCurrency(qty * rate, currency);
+  rowElement.querySelector('.item-row-total').textContent = formatCurrency(roundMoney(qty * rate), currency);
 }
 
 function handleDiscountTypeChange() {
@@ -5026,8 +5035,8 @@ function syncPreview() {
     const hasQty = qtyVal !== '';
     const qty = hasQty ? (parseFloat(qtyVal) || 0) : 1;
     const rate = parseFloat(row.querySelector('.item-rate-input').value) || 0;
-    const total = qty * rate;
-    subtotal += total;
+    const total = roundMoney(qty * rate);
+    subtotal = roundMoney(subtotal + total);
 
     const tr = document.createElement('tr');
     tr.className = 'paper-item-tr';
@@ -5053,14 +5062,14 @@ function syncPreview() {
     document.getElementById('paperDiscountLabel').textContent = 'Discount:';
   }
 
-  discountTotal = Math.min(discountTotal, subtotal);
-  const afterDiscount = subtotal - discountTotal;
+  discountTotal = roundMoney(Math.min(discountTotal, subtotal));
+  const afterDiscount = roundMoney(subtotal - discountTotal);
 
   // Only read taxRate from hidden input (set by GST checkbox or loaded from invoice)
   const taxRate = parseFloat(taxRateInput.value) || 0;
-  const taxTotal = afterDiscount * (taxRate / 100);
-  const shipping = parseFloat(shippingInput.value) || 0;
-  const grandTotal = afterDiscount + taxTotal + shipping;
+  const taxTotal = roundMoney(afterDiscount * (taxRate / 100));
+  const shipping = roundMoney(parseFloat(shippingInput.value) || 0);
+  const grandTotal = roundMoney(afterDiscount + taxTotal + shipping);
 
   document.getElementById('paperSubtotal').textContent = formatCurrency(subtotal, currency);
 
@@ -5219,7 +5228,7 @@ function saveInvoice(statusOverride = 'Pending') {
     const qty = qtyVal === '' ? '' : (parseFloat(qtyVal) || 0);
     const qtyForMath = qtyVal === '' ? 1 : (parseFloat(qtyVal) || 0);
     const rate = parseFloat(row.querySelector('.item-rate-input').value) || 0;
-    subtotal += qtyForMath * rate;
+    subtotal = roundMoney(subtotal + roundMoney(qtyForMath * rate));
     items.push({ description: desc, qty, rate });
   });
 
@@ -5228,12 +5237,12 @@ function saveInvoice(statusOverride = 'Pending') {
   let discountTotal = 0;
   if (discType === 'percent') discountTotal = subtotal * (discVal / 100);
   else if (discType === 'flat') discountTotal = discVal;
-  discountTotal = Math.min(discountTotal, subtotal);
+  discountTotal = roundMoney(Math.min(discountTotal, subtotal));
 
   const taxRate = parseFloat(taxRateInput.value) || 0;
-  const taxTotal = (subtotal - discountTotal) * (taxRate / 100);
-  const shipping = parseFloat(shippingInput.value) || 0;
-  const grandTotal = subtotal - discountTotal + taxTotal + shipping;
+  const taxTotal = roundMoney((subtotal - discountTotal) * (taxRate / 100));
+  const shipping = roundMoney(parseFloat(shippingInput.value) || 0);
+  const grandTotal = roundMoney(subtotal - discountTotal + taxTotal + shipping);
 
   const currentStatus = document.getElementById('paperStatusBadge').textContent;
   let finalStatus = 'Draft';
@@ -5526,7 +5535,9 @@ function defaults() {
     quoteRoles: [],
     quoteExtras: [],
     toggleCommission: false,
-    commissionPct: 0
+    commissionPct: 0,
+    // Additional items: one-time or monthly costs that are not team, audio, AI or IP
+    extraCosts: []
   };
 }
 
@@ -5598,6 +5609,19 @@ function normalize(src) {
     amount: Math.max(0, parseFloat(x.amount) || 0),
     dept: DEPTS[x.dept] ? x.dept : 'own'
   }));
+  p.extraCosts = (Array.isArray(b.extraCosts) ? b.extraCosts : []).filter(Boolean).map(x => {
+    const months = parseInt(x.months);
+    return {
+      id: x.id || newMemberId(),
+      name: String(x.name || ''),
+      type: x.type === 'monthly' ? 'monthly' : 'fixed',
+      amount: Math.max(0, parseFloat(x.amount) || 0),
+      startMonth: Math.max(1, parseInt(x.startMonth) || 1),
+      months: months >= 1 ? months : null, // null = until the end of the schedule
+      markup: x.markup !== false,
+      enabled: x.enabled !== false
+    };
+  });
 
   // Work week: the old on/off switch meant "use Mon–Fri" when off
   if (b.toggleWorkWeek === false || !WORK_WEEK[p.workWeek]) p.workWeek = b.toggleWorkWeek === false ? 'mon-fri' : 'mon-sat';
@@ -5712,6 +5736,7 @@ const COORDINATOR_SALARY = 40000;
 const QUOTE_LINES = [
   { key: 'overhead', label: 'Studio overhead' },
   { key: 'audio', label: 'Audio' },
+  { key: 'addl', label: 'Additional costs' },
   { key: 'ip', label: 'IP charges' },
   { key: 'ai', label: 'AI' },
   { key: 'aivo', label: 'AI VO' }
@@ -5830,7 +5855,7 @@ function clientSplitBase(p, t) {
       aiItems.push({ label, detail, cost: v, quote: v });
     }
   };
-  const footage = a.footageMins + (p.aiFootageSecs ? ` min ${p.aiFootageSecs}s` : ' min');
+  const footage = a.footageMins + (a.footageSecs ? ` min ${a.footageSecs}s` : ' min');
   aiItem(`${a.draftTier.label} draft`, `${splitPlural(a.draftPasses, 'pass', 'passes')} · ${footage}`, a.draftUsd);
   aiItem(`${a.finalTier.label} final`, `${splitPlural(a.finalPasses, 'pass', 'passes')} · ${footage}`, a.finalUsd);
   aiItem('Claude', `${splitPlural(Math.floor(p.aiSubClaudeCount), 'seat', 'seats')} × ${Math.floor(p.aiSubClaudeMonths)} mo`, a.claudeUsd);
@@ -5858,6 +5883,17 @@ function clientSplitBase(p, t) {
   }
 
   const ipQuote = has('ip') ? Math.round(ov.ip) : Math.round(t.ip);
+
+  // Additional items: shown at cost; their share of the profit is placed
+  // with the rest of the margin (salaries, coordinator, overhead)
+  const addlItemsQ = (t.addlItems || []).map(x => {
+    const detail = x.type === 'monthly'
+      ? `${inrFull(x.amount)} / month · ${splitPlural(x.months, 'month', 'months')}`
+      : 'One-time';
+    const v = Math.round(x.total);
+    return { label: x.name.trim() || 'Additional item', detail, short: detail, cost: v, quote: v };
+  });
+  const addlQuote = addlItemsQ.reduce((s, i) => s + i.quote, 0);
   const v = t.aiVo;
   const aiVoQuote = has('aivo') ? Math.round(ov.aivo) : v.inr;
   const aiVoItems = v.on && v.inr > 0 ? [{
@@ -5898,7 +5934,7 @@ function clientSplitBase(p, t) {
   const overheadFixed = overheadAuto ? 0 : Math.round(ov.overhead);
 
   const audioDeptTotal = sepAudio ? deptItems('audio').reduce((s, i) => s + i.quote, 0) : 0;
-  const forFlex = target - aiTotal - aiVoQuote - ipQuote - (sepAudio ? 0 : audioQuote) - (extrasTotal + rolesTotal - audioDeptTotal) - fixedTeam - overheadFixed;
+  const forFlex = target - aiTotal - aiVoQuote - ipQuote - addlQuote - (sepAudio ? 0 : audioQuote) - (extrasTotal + rolesTotal - audioDeptTotal) - fixedTeam - overheadFixed;
   const scalableTeam = active.filter(m => !fixed(m)).reduce((s, m) => s + m.salary * m.count * months(m), 0);
   const scalable = scalableTeam + (overheadAuto ? t.overheadTotal : 0);
   const extra = forFlex - scalable;
@@ -5943,6 +5979,7 @@ function clientSplitBase(p, t) {
   const others = [
     { key: 'team', label: 'Team', cost: t.teamCost, quote: teamQuote, items: allTeam }
   ].concat(deptLines, [
+    { key: 'addl', label: 'Additional costs', cost: t.addl || 0, quote: addlQuote, items: addlItemsQ },
     { key: 'audio', label: 'Audio', cost: sepAudio ? 0 : t.audio, quote: sepAudio ? 0 : audioLineQuote, items: audioAll, edited: has('audio') || audioExtra.length > 0 },
     { key: 'ip', label: 'IP charges', cost: t.ip, quote: ipQuote, edited: has('ip') },
     { key: 'ai', label: 'AI', cost: t.ai.inr, quote: aiTotal, items: aiItems, edited: has('ai') },
@@ -6028,7 +6065,7 @@ function clientSplit(p, t) {
   }
 
   // 2. Edited line amounts
-  ['overhead', 'ip', 'ai', 'aivo', 'audio'].forEach(k => {
+  ['overhead', 'addl', 'ip', 'ai', 'aivo', 'audio'].forEach(k => {
     if (!has(k)) return;
     const amt = Math.round(ov[k]);
     if (k === 'audio') {
@@ -6038,7 +6075,7 @@ function clientSplit(p, t) {
       l.edited = true;
       return;
     }
-    const l = lineFor(k, { overhead: 'Studio overhead', ip: 'IP charges', ai: 'AI', aivo: 'AI VO' }[k]);
+    const l = lineFor(k, { overhead: 'Studio overhead', addl: 'Additional costs', ip: 'IP charges', ai: 'AI', aivo: 'AI VO' }[k]);
     const c = sumItems(l);
     if (c > 0) {
       let acc = 0;
@@ -6076,7 +6113,7 @@ function clientSplit(p, t) {
 
   // Keep the usual section order
   const rank = k => k === 'team' ? 0 : k.startsWith('dept:') ? 1 + DEPT_LINES.indexOf(k.slice(5)) / 10
-    : k === 'overhead' ? 2 : k === 'audio' ? 3 : k === 'ip' ? 4 : k === 'ai' ? 5 : k === 'aivo' ? 6 : 7;
+    : k === 'overhead' ? 2 : k === 'addl' ? 2.5 : k === 'audio' ? 3 : k === 'ip' ? 4 : k === 'ai' ? 5 : k === 'aivo' ? 6 : 7;
   lines = lines.filter(l => l.cost > 0 || l.quote > 0).map((l, i) => [l, i])
     .sort((a, b) => rank(a[0].key) - rank(b[0].key) || a[1] - b[1]).map(x => x[0]);
 
@@ -6135,8 +6172,20 @@ function compute(p) {
   }
   const overheadTotal = (spaceRent + extra) * dl + pcRentTotal;
   const overheadMo = overheadTotal / dl;
-  const burnMo = teamMo + overheadMo;
   const productionRun = teamCost + overheadTotal;
+
+  // Additional items: one-time amounts, or a monthly amount for a run of months
+  const addlItems = (p.extraCosts || []).filter(x => x.enabled !== false && x.amount > 0).map(x => {
+    const start = clamp(parseInt(x.startMonth) || 1, 1, dl);
+    if (x.type !== 'monthly') return { id: x.id, name: x.name, type: 'fixed', amount: x.amount, start, months: 0, total: x.amount, markup: x.markup !== false };
+    const room = dl - start + 1;
+    const months = clamp(parseInt(x.months) || room, 1, room);
+    return { id: x.id, name: x.name, type: 'monthly', amount: x.amount, start, months, total: x.amount * months, markup: x.markup !== false };
+  });
+  const addl = addlItems.reduce((s, x) => s + x.total, 0);
+  const addlMarkup = addlItems.filter(x => x.markup).reduce((s, x) => s + x.total, 0);
+  const addlAtCost = addl - addlMarkup;
+  const addlFixed = addlItems.filter(x => x.type === 'fixed').reduce((s, x) => s + x.total, 0);
 
   // Audio
   const music = audioLine(p.toggleAudio && p.toggleMusic, p.musicMode, p.musicFixedAmt, p.musicPerMinRate, p.musicPerEpRate, totalMins, epCount);
@@ -6160,19 +6209,30 @@ function compute(p) {
     finalPasses: 0, finalCredits: 0, finalUsd: 0,
     videoUsd: 0, claudeUsd: 0, chatGptUsd: 0, subsUsd: 0, usd: 0, inr: 0
   };
+  // Extra seconds only count when the footage length is typed in by hand
+  const footageSecs = p.aiManualOverride ? (p.aiFootageSecs || 0) : 0;
+  ai.footageSecs = footageSecs;
+  ai.packs = 0; ai.leftoverCredits = 0;
   if (p.toggleAi) {
-    const clips = (footageMins * 60 + p.aiFootageSecs) / 10; // billed per 10 seconds
+    const clips = (footageMins * 60 + footageSecs) / 10; // billed per 10 seconds
     if (p.toggleAiVideo && p.toggleAiDraft) {
       ai.draftPasses = Math.floor(p.aiDraftIterations);
       ai.draftCredits = Math.round(clips * draftTier.credits * ai.draftPasses);
-      ai.draftUsd = creditsToUsd(ai.draftCredits);
     }
     if (p.toggleAiVideo && p.toggleAiFinal) {
       ai.finalPasses = Math.floor(p.aiFinalIterations);
       ai.finalCredits = Math.round(clips * finalTier.credits * ai.finalPasses);
-      ai.finalUsd = creditsToUsd(ai.finalCredits);
     }
-    ai.videoUsd = ai.draftUsd + ai.finalUsd;
+    // Credits are sold in whole packages, so round the purchase up and
+    // split its price between the passes by the credits each one uses
+    const videoCredits = ai.draftCredits + ai.finalCredits;
+    if (videoCredits > 0) {
+      ai.packs = Math.ceil(videoCredits / AI_PACKAGE.credits);
+      ai.leftoverCredits = ai.packs * AI_PACKAGE.credits - videoCredits;
+      ai.videoUsd = ai.packs * AI_PACKAGE.usd;
+      ai.draftUsd = ai.videoUsd * ai.draftCredits / videoCredits;
+      ai.finalUsd = ai.videoUsd - ai.draftUsd;
+    }
     if (p.toggleAiSubs && p.toggleSubClaude) {
       ai.claudeUsd = Math.floor(p.aiSubClaudeCount) * Math.floor(p.aiSubClaudeMonths) * p.aiSubClaudePrice;
     }
@@ -6198,9 +6258,10 @@ function compute(p) {
     aiVo.inr = Math.round(aiVo.usd * rate);
   }
 
-  // Cost, price and margins. Profit is marked up on the production run and
-  // audio; IP and AI are passed through at cost.
-  const baseCost = productionRun + audio + ip + ai.inr + aiVo.inr;
+  // Cost, price and margins. Profit is marked up on the production run,
+  // audio and the additional items that have markup on; IP, AI and the
+  // other additional items are passed through at cost.
+  const baseCost = productionRun + audio + ip + ai.inr + aiVo.inr + addl;
   const profitPct = p.toggleProfit ? p.profitPct : 0;
   // Audio can be quoted as a separate, optional add-on: it then gets its own
   // markup instead of the profit margin, so dropping it never changes the
@@ -6208,38 +6269,80 @@ function compute(p) {
   const audioSeparate = !!p.audioSeparate && audio > 0;
   const audioMarkup = p.clientAudioAtCost ? 0 : Math.max(0, p.clientAudioMarkupPct || 0);
   const audioPrice = audioSeparate ? audio * (1 + audioMarkup / 100) : 0;
-  const sellMain = audioSeparate
-    ? productionRun * (1 + profitPct / 100) + ip + ai.inr + aiVo.inr
-    : (productionRun + audio) * (1 + profitPct / 100) + ip + ai.inr + aiVo.inr;
+  const passThrough = ip + ai.inr + aiVo.inr + addlAtCost;
+  const sellMain = (productionRun + addlMarkup + (audioSeparate ? 0 : audio)) * (1 + profitPct / 100) + passThrough;
   const baseCostMain = baseCost - (audioSeparate ? audio : 0);
   const sell = sellMain + audioPrice;
   const profit = sell - baseCost;
   const commPct = p.toggleCommission ? p.commissionPct : 0;
-  const commission = sell * (commPct / 100);
+
+  // Running cost for each month: team, overhead, monthly additional items
+  // and the monthly AI plans. One-time costs (audio, IP, AI video, one-time
+  // items) are not part of the burn.
+  const monthAll = monthBurn.slice();
+  const addMonths = (start, months, amount) => {
+    for (let i = start - 1; i < start - 1 + months && i < dl; i++) monthAll[i] += amount;
+  };
+  if (p.toggleOverhead) {
+    addMonths(1, dl, spaceRent + extra);
+    if (p.toggleRentPc) active.forEach(m => addMonths(memberStart(p, m), memberMonths(p, m), p.overheadPcRent * m.count));
+  }
+  addlItems.filter(x => x.type === 'monthly').forEach(x => addMonths(x.start, x.months, x.amount));
+  if (ai.claudeUsd > 0) addMonths(1, Math.floor(p.aiSubClaudeMonths), Math.floor(p.aiSubClaudeCount) * p.aiSubClaudePrice * rate);
+  if (ai.chatGptUsd > 0) addMonths(1, Math.floor(p.aiSubChatGptMonths), Math.floor(p.aiSubChatGptCount) * p.aiSubChatGptPrice * rate);
+  if (aiVo.on && aiVo.usd > 0) addMonths(1, aiVo.months, voPlan.usd * rate);
+  const burnMo = monthAll.reduce((s, v) => s + v, 0) / dl;
+  const burnPeak = Math.max(0, ...monthAll);
+  const burnPeakMonth = monthAll.indexOf(burnPeak) + 1;
 
   const perEp = v => (isSeries && p.episodes > 0 ? v / p.episodes : v);
   const perMin = v => (totalMins > 0 ? v / totalMins : 0);
 
-  // Animation pace
+  // Animation pace: animator-days are counted person by person, so someone
+  // on the project for 3 months adds 3 months of capacity, not the length
+  // of the longest animator's stay
   const animators = active.filter(m => m.isAnim);
   const animCount = animators.reduce((s, m) => s + m.count, 0);
-  const animMonths = animators.length ? Math.max(1, ...animators.map(m => memberMonths(p, m))) : dl;
+  const animPersonMonths = animators.reduce((s, m) => s + m.count * memberMonths(p, m), 0);
+  const animFirst = animators.length ? Math.min(...animators.map(m => memberStart(p, m))) : 1;
+  const animLast = animators.length ? Math.max(...animators.map(m => memberStart(p, m) + memberMonths(p, m) - 1)) : dl;
+  const animMonths = animators.length ? Math.max(1, animLast - animFirst + 1) : dl;
   const animDays = animMonths * wd;
+  const animPersonDays = animPersonMonths * wd;
   const secsPerDay = animCount > 0 && animDays > 0 ? totalSecs / animDays : 0;
+  const secsPerAnim = animPersonDays > 0 ? totalSecs / animPersonDays : 0;
 
   return {
     wd, dl, isSeries, totalMins, totalSecs, epCount, totalDays: dl * wd,
-    headcount, animCount, monthBurn,
+    headcount, animCount, monthBurn, monthAll,
     teamCost, flatTeamCost, teamMo,
-    spaceRent, pcRent, pcRentTotal, personMonths, extra, overheadMo, overheadTotal, burnMo, productionRun,
+    spaceRent, pcRent, pcRentTotal, personMonths, extra, overheadMo, overheadTotal,
+    burnMo, burnPeak, burnPeakMonth, productionRun,
+    addlItems, addl, addlMarkup, addlAtCost, addlFixed,
     music, songs, sfx, mix, vo, audio, ip, ai, aiVo,
-    baseCost, profitPct, sell, profit, commPct, commission, net: sell - commission,
+    baseCost, profitPct, sell, profit, commPct,
     audioSeparate, audioPrice, sellMain, baseCostMain,
     sellMainPerEp: perEp(sellMain), sellMainPerMin: perMin(sellMain),
     costPerEp: perEp(baseCost), sellPerEp: perEp(sell),
     costPerMin: perMin(baseCost), sellPerMin: perMin(sell),
     productionStart: productionStart(p),
-    animMonths, animDays, secsPerDay, secsPerAnim: animCount > 0 ? secsPerDay / animCount : 0
+    animMonths, animDays, animPersonDays, secsPerDay, secsPerAnim
+  };
+}
+
+/**
+ * What the studio actually keeps, from the client price (quote total with
+ * any audio add-on and quote edits): the middleman commission comes out of
+ * it first.
+ */
+function finalFigures(t, sp) {
+  const commission = sp.grandTotal * (t.commPct / 100);
+  const profit = t.profit + sp.delta - commission;
+  return {
+    commission,
+    received: sp.grandTotal - commission,
+    profit,
+    realPct: t.baseCost > 0 ? (profit / t.baseCost) * 100 : 0
   };
 }
 
@@ -6474,6 +6577,12 @@ function shellHtml() {
       <div data-dim="toggleIpCharges">${num('ipCharges', 'Fixed amount for the whole project (₹)')}</div>
     </div>`;
 
+  const addlSec = `
+    <div class="pp-hint">Costs that aren't team, audio, AI or IP, such as software seats, storage, equipment or a freelancer retainer. Pick one-time or monthly; monthly items count only for the months you set.</div>
+    <div class="pp-stack" id="ppAddl"></div>
+    <button type="button" class="pp-link" data-act="addl-add">+ Add item</button>
+    <div class="pp-hint" data-out="addlHint"></div>`;
+
   const ai = `
     <div class="pp-row"><span class="pp-row-title">Include AI in the cost</span>${sw('toggleAi', 'Include AI in the cost')}</div>
     <div class="pp-stack" data-dim="toggleAi">
@@ -6544,9 +6653,11 @@ function shellHtml() {
         <div class="pp-kpi"><span>Profit</span><strong class="good" data-out="profit"></strong></div>
         <div class="pp-kpi"><span>Burn / month</span><strong data-out="burn"></strong></div>
       </div>
+      <div class="pp-hint" data-out="kpiSub"></div>
       <div>
         ${line('Team', 'lineTeam')}
         ${line('Studio overhead', 'lineOverhead')}
+        ${line('Additional items', 'lineAddl')}
         ${line('Audio', 'lineAudio')}
         ${line('IP charges', 'lineIp')}
         ${line('AI', 'lineAi')}
@@ -6627,6 +6738,7 @@ function shellHtml() {
           ${section('timeline', 'Timeline', timeline, false)}
           ${section('audio', 'Audio', audio, false)}
           ${section('overhead', 'Overhead and IP', overhead, false)}
+          ${section('addl', 'Additional items', addlSec, false)}
           ${section('ai', 'AI', ai, false)}
         </div>
         <aside class="pp-side">${summary}${split}</aside>
@@ -6682,6 +6794,85 @@ function memberHtml(m) {
         <div class="pp-member-foot"><span class="pp-tag" data-mout="tag"></span></div>
       </div>
     </details>`;
+}
+
+// ── ADDITIONAL ITEMS ─────────────────────────────────────────────────────────
+function addlHtml(x) {
+  const monthly = x.type === 'monthly';
+  return `
+    <div class="pp-qitem pp-addl${x.enabled === false ? ' off' : ''}" data-xid="${esc(x.id)}">
+      <div class="pp-qitem-top">
+        <label class="pp-switch"><input type="checkbox" data-x="enabled" ${x.enabled !== false ? 'checked' : ''} aria-label="Include in the cost"><span></span></label>
+        <input type="text" class="form-control" data-x="name" value="${esc(x.name)}" placeholder="Item name, e.g. Adobe licences" aria-label="Item name">
+        <button type="button" class="pp-icon-btn" data-act="addl-remove" data-id="${esc(x.id)}" aria-label="Remove item">${REMOVE_ICON}</button>
+      </div>
+      <div class="pp-seg">
+        <button type="button" data-x-type="fixed" class="${monthly ? '' : 'active'}" aria-pressed="${!monthly}">One-time</button>
+        <button type="button" data-x-type="monthly" class="${monthly ? 'active' : ''}" aria-pressed="${monthly}">Monthly</button>
+      </div>
+      <div class="pp-fields${monthly ? ' pp-fields-3' : ''}">
+        <label class="pp-field"><span>${monthly ? '₹ per month' : 'Amount (₹)'}</span><input type="number" inputmode="decimal" class="form-control" data-x="amount" min="0" step="any" value="${x.amount || ''}"></label>
+        ${monthly ? `
+        <label class="pp-field"><span>Starts in month</span><input type="number" inputmode="numeric" class="form-control" data-x="startMonth" min="1" step="1" value="${x.startMonth || 1}"></label>
+        <label class="pp-field"><span>For (months)</span><input type="number" inputmode="numeric" class="form-control" data-x="months" min="1" step="1" value="${x.months || ''}"></label>` : ''}
+      </div>
+      <div class="pp-row">
+        <span class="pp-hint">Add profit margin</span>
+        <label class="pp-switch"><input type="checkbox" data-x="markup" ${x.markup !== false ? 'checked' : ''} aria-label="Add profit margin to this item"><span></span></label>
+      </div>
+      <div class="pp-hint" data-xout="total"></div>
+    </div>`;
+}
+
+function buildAddl() {
+  const box = root.querySelector('#ppAddl');
+  box.innerHTML = state.extraCosts.length
+    ? state.extraCosts.map(addlHtml).join('')
+    : '<div class="pp-empty">No additional items yet.</div>';
+}
+
+function refreshAddl(t) {
+  const focused = document.activeElement;
+  root.querySelectorAll('#ppAddl [data-xid]').forEach(row => {
+    const x = state.extraCosts.find(i => String(i.id) === row.dataset.xid);
+    if (!x) return;
+    const c = t.addlItems.find(i => i.id === x.id);
+    row.classList.toggle('off', x.enabled === false);
+    const monthsEl = row.querySelector('[data-x="months"]');
+    if (monthsEl) {
+      const start = clamp(x.startMonth || 1, 1, t.dl);
+      monthsEl.placeholder = `All (${t.dl - start + 1})`;
+      if (monthsEl !== focused && x.months && c) monthsEl.value = c.months;
+    }
+    const startEl = row.querySelector('[data-x="startMonth"]');
+    if (startEl && startEl !== focused && c) startEl.value = c.start;
+    let text;
+    if (x.enabled === false) text = 'Off';
+    else if (!c) text = 'Enter an amount';
+    else if (c.type === 'monthly') text = `M${c.start}–M${c.start + c.months - 1} · ${inrFull(c.amount)} × ${plural(c.months, 'month')} = <strong>${inrFull(c.total)}</strong>`;
+    else text = `One-time · <strong>${inrFull(c.total)}</strong>`;
+    if (c) text += c.markup ? ' · with profit margin' : ' · at cost';
+    const el = row.querySelector('[data-xout="total"]');
+    if (el._last !== text) { el._last = text; el.innerHTML = text; }
+  });
+}
+
+function onAddl(el, committed) {
+  const row = el.closest('[data-xid]');
+  const x = row && state.extraCosts.find(i => String(i.id) === row.dataset.xid);
+  if (!x) return;
+  const f = el.dataset.x;
+  const n = parseFloat(el.value);
+  if (f === 'enabled' || f === 'markup') x[f] = el.checked;
+  else if (f === 'name') x.name = el.value;
+  else if (f === 'amount') x.amount = n >= 0 ? n : 0;
+  else if (f === 'startMonth') { if (n >= 1) x.startMonth = clamp(Math.floor(n), 1, state.deadlineMonths); if (committed) el.value = x.startMonth; }
+  else if (f === 'months') {
+    if (el.value.trim() === '') x.months = null;
+    else if (n >= 1) x.months = Math.floor(n);
+    if (committed && x.months) el.value = Math.min(x.months, state.deadlineMonths - clamp(x.startMonth || 1, 1, state.deadlineMonths) + 1);
+  }
+  render();
 }
 
 // ── RENDERING ────────────────────────────────────────────────────────────────
@@ -6753,6 +6944,10 @@ function renderTimeline(t) {
   });
   cells.push('<div class="pp-g-label muted">Team cost</div>');
   t.monthBurn.forEach(b => cells.push(`<div class="pp-g-burn">${inrShort(b)}</div>`));
+  if (t.monthAll.some((v, i) => Math.round(v) !== Math.round(t.monthBurn[i]))) {
+    cells.push('<div class="pp-g-label muted" title="Team, overhead, monthly items and AI plans">All running costs</div>');
+    t.monthAll.forEach(b => cells.push(`<div class="pp-g-burn">${inrShort(b)}</div>`));
+  }
   box.innerHTML = `<div class="pp-gantt-grid" style="grid-template-columns: 120px repeat(${dl}, minmax(36px, 1fr)); min-width: ${120 + dl * 39}px;">${cells.join('')}</div>`;
 }
 
@@ -6809,6 +7004,7 @@ function render() {
   out('sum-timeline', t.flatTeamCost > t.teamCost ? `Phasing saves ${inr(t.flatTeamCost - t.teamCost)}` : '');
   out('sum-audio', s.toggleAudio ? inr(t.audio) : 'Off');
   out('sum-overhead', [s.toggleOverhead ? inr(t.overheadMo) + '/mo' : '', s.toggleIpCharges ? 'IP ' + inr(t.ip) : ''].filter(Boolean).join(' · ') || 'Off');
+  out('sum-addl', t.addlItems.length ? `${plural(t.addlItems.length, 'item')} · ${inr(t.addl)}` : '');
   out('sum-ai', [s.toggleAi ? inr(t.ai.inr) : '', t.aiVo.on ? 'VO ' + inr(t.aiVo.inr) : ''].filter(Boolean).join(' · ') || 'Off');
 
   // Schedule
@@ -6822,7 +7018,7 @@ function render() {
   const saved = t.flatTeamCost - t.teamCost;
   out('timelineHint', saved > 0
     ? `Phased hiring costs ${inr(t.teamCost)} instead of ${inr(t.flatTeamCost)} for everyone over all ${t.dl} months, a saving of ${Math.round((saved / t.flatTeamCost) * 100)}%.`
-    : 'The bottom row is the team cost for each month.');
+    : 'The team cost row is salaries for each month; all running costs adds overhead, monthly items and AI plans.');
 
   // Audio
   out('musicHint', audioHint(s.musicMode, t.music, t));
@@ -6848,6 +7044,13 @@ function render() {
     ? `${inr(t.overheadTotal)} over ${plural(t.dl, 'month')} (about ${inr(t.overheadMo)} a month). PC rent covers ${t.personMonths} person-months, only the months each person works.`
     : '');
 
+  // Additional items
+  refreshAddl(t);
+  out('addlHint', t.addlItems.length
+    ? `${inr(t.addl)} in total` + (t.addlFixed > 0 ? ` (${inr(t.addlFixed)} one-time, ${inr(t.addl - t.addlFixed)} monthly)` : '') +
+      (t.addlAtCost > 0 ? `. ${inr(t.addlAtCost)} is passed through at cost.` : '. All of it carries the profit margin.')
+    : '');
+
   // AI
   const a = t.ai;
   out('aiSuggest', s.aiManualOverride ? `Use the content length instead (${t.totalMins} min)` : '');
@@ -6857,7 +7060,10 @@ function render() {
   out('subClaude', usd(a.claudeUsd));
   out('subChatGpt', usd(a.chatGptUsd));
   out('subsMatch', `Set both to the ${t.dl}-month deadline`);
-  out('aiHint', `Video ${usd(a.videoUsd)} + subscriptions ${usd(a.subsUsd)} = ${usd(a.usd)}, which is ${inr(a.inr)}. Credits are priced at $${AI_PACKAGE.usd} for ${AI_PACKAGE.credits.toLocaleString('en-IN')}.`);
+  out('aiHint', `Video ${usd(a.videoUsd)} + subscriptions ${usd(a.subsUsd)} = ${usd(a.usd)}, which is ${inr(a.inr)}. ` +
+    (a.packs > 0
+      ? `Video needs ${(a.draftCredits + a.finalCredits).toLocaleString('en-IN')} credits, bought as ${plural(a.packs, 'package')} of ${AI_PACKAGE.credits.toLocaleString('en-IN')} at $${AI_PACKAGE.usd} (${a.leftoverCredits.toLocaleString('en-IN')} credits left over).`
+      : `Credits are sold in packages of ${AI_PACKAGE.credits.toLocaleString('en-IN')} at $${AI_PACKAGE.usd}.`));
 
   // Summary: the price is the quote total, so anything added in "Edit quote" counts
   const sp = clientSplit(s, t);
@@ -6867,11 +7073,19 @@ function render() {
   out('sellExact', inrFull(sp.total));
   out('sellSub', `${inrUnit(perMinQ)} per minute${perEpQ ? ' · ' + inr(perEpQ) + ' per episode' : ''}${sp.addon ? ', without audio' : ''}` +
     (sp.delta ? ` · includes ${inr(sp.delta)} from quote edits` : ''));
+  const f = finalFigures(t, sp);
   out('cost', inr(t.baseCost));
-  out('profit', inr(t.profit + sp.delta));
+  out('profit', inr(f.profit));
   out('burn', inr(t.burnMo));
+  out('kpiSub', `Real profit ${pct(f.realPct)} on cost` +
+    (t.commPct > 0 ? `, after ${inr(f.commission)} commission` : '') +
+    (sp.addon ? ', if the client takes the audio add-on' : '') + '. ' +
+    `The ${t.profitPct}% margin applies to team, overhead${t.audioSeparate ? '' : ', audio'}${t.addlMarkup > 0 ? ' and marked-up items' : ''}; IP${t.addlAtCost > 0 ? ', AI and at-cost items are' : ' and AI are'} passed through at cost.` +
+    (t.burnPeak > 0 ? ` Burn is the monthly average; the busiest month is M${t.burnPeakMonth} at ${inr(t.burnPeak)}.` : ''));
   out('lineTeam', inr(t.teamCost));
   out('lineOverhead', inr(t.overheadTotal));
+  out('lineAddl', inr(t.addl));
+  outs.get('lineAddl').forEach(el => { el.parentElement.hidden = !t.addlItems.length; });
   out('lineAudio', inr(t.audio));
   out('lineIp', inr(t.ip));
   out('lineAi', inr(t.ai.inr));
@@ -6879,9 +7093,8 @@ function render() {
   outs.get('lineAiVo').forEach(el => { el.parentElement.hidden = !t.aiVo.on; });
   out('lineCost', inr(t.baseCost));
   out('costSub', `${inrUnit(t.costPerMin)} per minute${t.isSeries && s.episodes > 0 ? ' · ' + inr(t.costPerEp) + ' per episode' : ''} · ${plural(t.dl, 'month')}`);
-  const commission = sp.grandTotal * (t.commPct / 100);
   out('commissionNote', t.commPct > 0
-    ? `Commission <strong>${inr(commission)}</strong> · the studio receives <strong>${inr(sp.grandTotal - commission)}</strong>`
+    ? `Commission <strong>${inr(f.commission)}</strong> · the studio receives <strong>${inr(f.received)}</strong>. The profit above is after commission.`
     : '', true);
 
   const pace = root.querySelector('#ppPace');
@@ -6895,7 +7108,7 @@ function render() {
         : '<span class="good">Comfortable pace.</span>';
     out('paceNote',
       `<strong>${perAnim.toFixed(1)}s</strong> of approved animation per animator per day ` +
-      `(${plural(t.animCount, 'animator')}, ${t.animDays} working days, ${t.secsPerDay.toFixed(1)}s a day as a team). ${verdict}`, true);
+      `(${plural(t.animCount, 'animator')}, ${t.animPersonDays.toLocaleString('en-IN')} animator-days over ${t.animDays} working days, ${t.secsPerDay.toFixed(1)}s a day as a team). ${verdict}`, true);
   }
 
   out('barCost', inr(t.baseCost));
@@ -7088,9 +7301,9 @@ function renderSaved() {
           <div class="pp-plan-name">${esc(p.projectName)}</div>
           <div class="pp-hint">${date ? 'Saved ' + date : ''}</div>
         </div>
-        <div class="pp-plan-meta">${scope} · ${plural(t.dl, 'month')}<br>${inrUnit(t.totalMins > 0 ? sq.grandTotal / t.totalMins : 0)} per minute</div>
+        <div class="pp-plan-meta">${scope} · ${plural(t.dl, 'month')}<br>${inrUnit(t.totalMins > 0 ? sq.total / t.totalMins : 0)} per minute${sq.addon ? `<br>+ ${inr(sq.addon.quote)} audio add-on` : ''}</div>
         <div class="pp-plan-foot">
-          <span class="pp-plan-price">${inr(sq.grandTotal)}</span>
+          <span class="pp-plan-price">${inr(sq.total)}</span>
           <span class="pp-row-end">
             <button type="button" class="btn btn-secondary btn-sm" data-act="load" data-id="${esc(b.id)}">Load</button>
             <button type="button" class="pp-icon-btn" data-act="delete" data-id="${esc(b.id)}" aria-label="Delete ${esc(p.projectName)}">
@@ -7105,6 +7318,7 @@ function renderSaved() {
 function rebuild() {
   quoteEditorKey = '';
   buildTeam();
+  buildAddl();
   render();
 }
 
@@ -7217,6 +7431,8 @@ function onInput(e) {
     onMember(el, committed);
   } else if (el.dataset.q) {
     onQuoteInput(el, committed);
+  } else if (el.dataset.x) {
+    onAddl(el, committed);
   }
 }
 
@@ -7250,6 +7466,18 @@ function onClick(e) {
     return;
   }
 
+  const typeBtn = e.target.closest('[data-x-type]');
+  if (typeBtn) {
+    const row = typeBtn.closest('[data-xid]');
+    const x = row && state.extraCosts.find(i => String(i.id) === row.dataset.xid);
+    if (x && x.type !== typeBtn.dataset.xType) {
+      x.type = typeBtn.dataset.xType;
+      buildAddl();
+      render();
+    }
+    return;
+  }
+
   const segBtn = e.target.closest('[data-seg] button');
   if (segBtn) {
     state[segBtn.parentElement.dataset.seg] = segBtn.dataset.val;
@@ -7279,6 +7507,17 @@ function onClick(e) {
   const id = actEl.dataset.id;
   switch (actEl.dataset.act) {
     case 'add-member': addMember(); break;
+    case 'addl-add':
+      state.extraCosts.push({ id: newMemberId(), name: '', type: 'monthly', amount: 0, startMonth: 1, months: null, markup: true, enabled: true });
+      buildAddl();
+      render();
+      { const names = root.querySelectorAll('#ppAddl [data-x="name"]'); if (names.length) names[names.length - 1].focus(); }
+      break;
+    case 'addl-remove':
+      state.extraCosts = state.extraCosts.filter(x => String(x.id) !== id);
+      buildAddl();
+      render();
+      break;
     case 'q-add-role':
       state.quoteRoles.push({ id: newMemberId(), role: '', count: 1, salary: 0, months: state.deadlineMonths, dept: 'team' });
       render();
@@ -7462,8 +7701,12 @@ function internalSheet(t) {
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:24px;">
         ${kpi('Base production cost', inr(t.baseCost), '#f59e0b', `${inrUnit(t.costPerMin)} / min`)}
         ${kpi('Target selling price', inr(sq.total), '#38bdf8', sq.addon ? `+ audio add-on ${inr(sq.addon.quote)}` : `${inrUnit(t.totalMins > 0 ? sq.total / t.totalMins : 0)} / min`)}
-        ${kpi(`Project profit (${t.profitPct}%)`, inr(t.profit + sq.delta), '#10b981', sq.delta ? `Includes ${inr(sq.delta)} from quote edits` : 'Margin markup')}
-        ${kpi('Monthly burn rate', inr(t.burnMo), '#ffffff', `Team ${inr(t.teamMo)} + overhead ${inr(t.overheadMo)}`)}
+        ${(() => {
+          const f = finalFigures(t, sq);
+          const notes = [t.commPct > 0 ? `After ${inr(f.commission)} commission` : '', sq.delta ? `Includes ${inr(sq.delta)} from quote edits` : ''].filter(Boolean);
+          return kpi(`Project profit (${pct(f.realPct)} on cost)`, inr(f.profit), '#10b981', notes.join(' · ') || `${t.profitPct}% margin; IP and AI at cost`);
+        })()}
+        ${kpi('Monthly burn rate', inr(t.burnMo), '#ffffff', `Average · busiest month M${t.burnPeakMonth} at ${inr(t.burnPeak)}`)}
       </div>
 
       <div style="margin-bottom:24px;">
@@ -7492,6 +7735,33 @@ function internalSheet(t) {
         ${part('IP and AI', inr(t.ip + t.ai.inr + t.aiVo.inr), `IP ${inr(t.ip)} · AI ${inr(t.ai.inr)}${t.aiVo.on ? ' · VO ' + inr(t.aiVo.inr) : ''}`, '#38bdf8')}
       </div>
 
+      ${t.addlItems.length ? `
+      <div style="margin-bottom:16px;">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#94a3b8;margin-bottom:8px;">Additional items (${inr(t.addl)})</div>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;background:#1e293b;border-radius:8px;overflow:hidden;">
+          <thead>
+            <tr style="background:#334155;text-align:left;">
+              <th style="${th}">Item</th>
+              <th style="${th}text-align:center;">Type</th>
+              <th style="${th}text-align:right;">Amount</th>
+              <th style="${th}text-align:center;">When</th>
+              <th style="${th}text-align:center;">Margin</th>
+              <th style="${th}text-align:right;">Total</th>
+            </tr>
+          </thead>
+          <tbody>${t.addlItems.map(x => `
+            <tr style="border-bottom:1px solid #334155;">
+              <td style="${td}color:#f8fafc;font-weight:500;">${esc(x.name.trim() || 'Additional item')}</td>
+              <td style="${td}text-align:center;color:#94a3b8;">${x.type === 'monthly' ? 'Monthly' : 'One-time'}</td>
+              <td style="${td}text-align:right;color:#cbd5e1;">${inr(x.amount)}${x.type === 'monthly' ? ' / mo' : ''}</td>
+              <td style="${td}text-align:center;color:#94a3b8;">${x.type === 'monthly' ? `M${x.start}–M${x.start + x.months - 1} (${x.months} mo)` : '—'}</td>
+              <td style="${td}text-align:center;color:#94a3b8;">${x.markup ? 'Yes' : 'At cost'}</td>
+              <td style="${td}text-align:right;font-weight:600;color:#f8fafc;">${inr(x.total)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>` : ''}
+
       ${(() => {
         const sp = clientSplit(s, t);
         const cell = (label, value, color = '#ffffff') => `<div><div style="font-size:11px;color:#94a3b8;">${label}</div><div style="font-size:14px;font-weight:700;color:${color};">${value}</div></div>`;
@@ -7517,6 +7787,7 @@ const PROPOSAL_LINE = {
   aivo:        { title: 'AI VO',                     sub: 'AI voice generation, at cost' },
   team:        { title: 'Production team',          sub: 'Pre-production to final render' },
   overhead:    { title: 'Studio overhead',           sub: 'Space, workstations and running costs' },
+  addl:        { title: 'Additional costs',          sub: 'Software, equipment and other project costs' },
   audio:       { title: 'Music and sound',           sub: 'Score, songs, sound design and mix' },
   ip:          { title: 'IP and rights',             sub: 'Story, characters and world rights' },
   ai:          { title: 'AI generation and tools',   sub: 'Video passes and AI subscriptions, at cost' }
@@ -8252,13 +8523,18 @@ function renderDashboardMetrics() {
   const overdueTotals = {};
   let paidCount = 0, pendingCount = 0, overdueCount = 0;
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  // Today's date on this device (not UTC), so an invoice turns overdue at
+  // local midnight after its due date
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  let statusChanged = false;
 
   invoices.forEach(inv => {
     let status = inv.status;
-    if (status === 'Pending' && inv.dueDate < todayStr) {
+    if (status === 'Pending' && inv.dueDate && inv.dueDate < todayStr) {
       status = 'Overdue';
       inv.status = 'Overdue';
+      statusChanged = true;
     }
     
     const curr = inv.currency || 'INR';
@@ -8277,6 +8553,8 @@ function renderDashboardMetrics() {
       overdueCount++; 
     }
   });
+
+  if (statusChanged) saveStateToLocalStorage();
 
   document.getElementById('metricTotalRevenue').textContent = formatMultiCurrency(totals);
   document.getElementById('metricPaidRevenue').textContent = formatMultiCurrency(paidTotals);
