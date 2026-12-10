@@ -5537,7 +5537,9 @@ function defaults() {
     toggleCommission: false,
     commissionPct: 0,
     // Additional items: one-time or monthly costs that are not team, audio, AI or IP
-    extraCosts: []
+    extraCosts: [],
+    // Round the quote total up to this step (0 = off); the difference goes into Studio overhead
+    roundStep: 0
   };
 }
 
@@ -5733,6 +5735,8 @@ const isFounder = role => /founder/i.test(role || '');
 // Round down to a figure that looks like a real salary
 const roundSalary = v => (v >= 100000 ? Math.floor(v / 5000) * 5000 : Math.floor(v / 1000) * 1000);
 const COORDINATOR_SALARY = 40000;
+// Steps the quote total can be rounded up to: ₹1,000, ₹10,000, ₹1 L, ₹10 L
+const ROUND_STEPS = [1000, 10000, 100000, 1000000];
 const QUOTE_LINES = [
   { key: 'overhead', label: 'Studio overhead' },
   { key: 'audio', label: 'Audio' },
@@ -6111,6 +6115,19 @@ function clientSplit(p, t) {
     }
   });
 
+  // 4. Round the total up to a round figure; the difference goes into Studio overhead
+  const step = ROUND_STEPS.includes(Number(p.roundStep)) ? Number(p.roundStep) : 0;
+  let roundAdj = 0;
+  if (step > 0) {
+    const before = lines.reduce((s, l) => s + l.quote, 0) + base.profit;
+    roundAdj = Math.ceil(before / step) * step - before;
+    if (roundAdj > 0) {
+      const oh = lineFor('overhead', 'Studio overhead');
+      oh.quote += roundAdj;
+      oh.rounded = roundAdj;
+    }
+  }
+
   // Keep the usual section order
   const rank = k => k === 'team' ? 0 : k.startsWith('dept:') ? 1 + DEPT_LINES.indexOf(k.slice(5)) / 10
     : k === 'overhead' ? 2 : k === 'addl' ? 2.5 : k === 'audio' ? 3 : k === 'ip' ? 4 : k === 'ai' ? 5 : k === 'aivo' ? 6 : 7;
@@ -6125,7 +6142,7 @@ function clientSplit(p, t) {
   const baseMain = base.total - base.realProfit;
   const realProfit = total - baseMain;
   return Object.assign({}, base, {
-    lines, addon, subtotal, profit, total,
+    lines, addon, subtotal, profit, total, roundAdj, roundStep: step,
     grandTotal: total + (addon ? addon.quote : 0),
     deltaMain, deltaAddon, delta: deltaMain + deltaAddon,
     edits: countQuoteEdits(p),
@@ -6707,6 +6724,14 @@ function shellHtml() {
         <div data-dim="clientAudioMarkupOn">${num('clientAudioMarkupPct', 'Audio markup (%)', 'min="0" step="1"')}</div>
       </div>
       <div class="pp-row"><span class="pp-row-title">Keep audio at real cost</span>${sw('clientAudioAtCost', 'Keep audio at real cost on the quote')}</div>
+      <label class="pp-field"><span>Round the total up to</span><select class="form-select" data-sel="roundStep">
+        <option value="0">Don't round</option>
+        <option value="1000">Nearest ₹1,000</option>
+        <option value="10000">Nearest ₹10,000</option>
+        <option value="100000">Nearest ₹1 lakh</option>
+        <option value="1000000">Nearest ₹10 lakh</option>
+      </select></label>
+      <div class="pp-hint" data-out="roundHint"></div>
       <table class="pp-split">
         <thead><tr><th>Item</th><th>Your cost</th><th>On quote</th></tr></thead>
         <tbody data-out="splitRows"></tbody>
@@ -7149,6 +7174,9 @@ function render() {
       : `Your real profit is <strong>${pct(sp.realPct)}</strong> on costs. ${inr(sp.hidden)} is placed in the quote${Math.round(sp.salaryRisePct) > 0 ? ': salaries up ' + pct(Math.round(sp.salaryRisePct)) + ',' : ':'}` +
         `${sp.added.length ? ' ' + sp.added.map(i => i.label + (i.count > 1 ? ' (' + i.count + ')' : '')).join(' and ') + ' added to the team,' : ''} the rest in ${[sp.overheadAuto ? 'overhead' : '', state.quoteLines.audio === undefined && !state.clientAudioAtCost && !t.audioSeparate ? 'audio' : ''].filter(Boolean).join(' and ') || 'the profit line'}.${editsNote}`, true);
   out('qeditSum', sp.edits ? plural(sp.edits, 'edit') : '');
+  out('roundHint', sp.roundStep > 0
+    ? (sp.roundAdj > 0 ? `${inrFull(sp.roundAdj)} added to Studio overhead to round the total up to ${inrFull(sp.total)}.` : 'The total is already a round figure.')
+    : '');
   refreshQuoteEditor(sp);
 
   queueDraftSave();
@@ -7824,7 +7852,9 @@ function clientSheet(t) {
   const section = (l, i) => {
     const meta = PROPOSAL_LINE[l.key] || { title: esc(l.label), sub: esc(l.sub || '') };
     let sub = meta.sub;
-    if (detailed && l.key === 'overhead') sub = `Space rent, rented computers and running costs · ${splitPlural(t.dl, 'month', 'months')}`;
+    // Normal proposal: name the additional items under their total
+    if (!detailed && l.key === 'addl' && l.items && l.items.length) sub = esc(l.items.map(x => x.label).join(', '));
+    if (detailed && l.key === 'overhead') sub =`Space rent, rented computers and running costs · ${splitPlural(t.dl, 'month', 'months')}`;
     if (detailed && l.key === 'team') {
       const people = l.items.reduce((n, x) => n + x.count, 0);
       sub = `${splitPlural(people, 'artist', 'artists')} · ${splitPlural(l.items.length, 'role', 'roles')}`;
