@@ -7097,6 +7097,9 @@ function shellHtml() {
           <button type="button" class="btn btn-secondary" data-act="new">New</button>
           <button type="button" class="btn btn-secondary" data-act="export-client">Client quote</button>
           <button type="button" class="btn btn-secondary" data-act="export-internal">Internal sheet</button>
+          <button type="button" class="btn btn-secondary" data-act="json-export" title="Save this plan as a file you can open on another computer">Export JSON</button>
+          <button type="button" class="btn btn-secondary" data-act="json-import" title="Open a plan file">Import JSON</button>
+          <input type="file" id="ppJsonInput" accept=".json,application/json" hidden>
           <button type="button" class="btn btn-primary" data-act="save">Save plan</button>
         </div>
       </div>
@@ -7124,7 +7127,7 @@ function shellHtml() {
       </div>
 
       <div class="pp-saved">
-        <h3>Saved plans</h3>
+        <div class="pp-row"><h3>Saved plans</h3><button type="button" class="pp-link" data-act="json-export-all">Export all saved plans as JSON</button></div>
         <div id="ppSaved"></div>
       </div>
       </div>
@@ -8337,6 +8340,9 @@ function onClick(e) {
     case 'load': loadPlan(id); break;
     case 'delete': deletePlan(id); break;
     case 'export-client': openExport('client'); break;
+    case 'json-export': exportPlanJson(false); break;
+    case 'json-export-all': exportPlanJson(true); break;
+    case 'json-import': root.querySelector('#ppJsonInput').click(); break;
     case 'export-internal': openExport('internal'); break;
   }
 }
@@ -8689,10 +8695,74 @@ function loadScript(src) {
   });
 }
 
+// ── SAVING FILES ─────────────────────────────────────────────────────────────
+// Phones don't save a downloaded PDF or image; they open it in a tab. There,
+// the file goes to the system share sheet (Save to Files, Downloads, Drive,
+// WhatsApp…). Desktops get a normal download.
+const isTouchDevice = () => window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+/**
+ * Save a file. Returns 'shared', 'downloaded', 'cancelled' or 'needs-tap'
+ * (the browser wants a fresh tap before it opens the share sheet).
+ */
+async function saveBlob(blob, filename) {
+  const file = typeof File === 'function' ? new File([blob], filename, { type: blob.type }) : null;
+  if (file && isTouchDevice() && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: filename });
+      return 'shared';
+    } catch (err) {
+      if (err && err.name === 'AbortError') return 'cancelled';
+      if (err && err.name === 'NotAllowedError') return 'needs-tap';
+      // Anything else: fall back to a download below
+    }
+  }
+  downloadBlob(blob, filename);
+  return 'downloaded';
+}
+
+// A file that is ready but needs one more tap to open the share sheet
+let pendingSave = null;
+
+async function finishSave(blob, filename, button, readyLabel) {
+  const result = await saveBlob(blob, filename);
+  if (result === 'needs-tap') {
+    pendingSave = { blob, filename };
+    button.dataset.ready = '1';
+    button.textContent = readyLabel;
+    toast('Ready. Tap the button again to save');
+    return;
+  }
+  if (result === 'downloaded') toast(`Saved ${filename}`);
+}
+
 async function exportSheet(format, kind, button) {
+  // Second tap after the file was prepared: open the share sheet
+  if (button.dataset.ready && pendingSave) {
+    const { blob, filename } = pendingSave;
+    pendingSave = null;
+    delete button.dataset.ready;
+    button.textContent = format === 'pdf' ? 'Save PDF' : 'Download image';
+    const r = await saveBlob(blob, filename);
+    if (r === 'needs-tap' || r === 'downloaded') { if (r === 'needs-tap') downloadBlob(blob, filename); toast(`Saved ${filename}`); }
+    return;
+  }
   const node = document.getElementById('ppSheet');
   if (!node) return;
   const label = button.textContent;
+  let ready = false;
   button.disabled = true;
   button.textContent = 'Preparing…';
   const background = kind === 'client' ? '#ffffff' : '#0f172a';
@@ -8716,13 +8786,13 @@ async function exportSheet(format, kind, button) {
         format: [canvas.width, canvas.height]
       });
       pdf.addImage(image, 'JPEG', 0, 0, canvas.width, canvas.height);
-      pdf.save(filename + '.pdf');
+      const blob = pdf.output('blob');
+      await finishSave(new Blob([blob], { type: 'application/pdf' }), filename + '.pdf', button, 'Tap to save PDF');
     } else {
-      const link = document.createElement('a');
-      link.download = filename + '.jpg';
-      link.href = image;
-      link.click();
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.95));
+      await finishSave(blob, filename + '.jpg', button, 'Tap to save image');
     }
+    ready = !!button.dataset.ready;
   } catch (error) {
     console.error('Export failed:', error);
     toast(error && error.message === 'offline'
@@ -8730,8 +8800,78 @@ async function exportSheet(format, kind, button) {
       : 'Could not create the export');
   } finally {
     button.disabled = false;
-    button.textContent = label;
+    if (!ready) button.textContent = label;
   }
+}
+
+// ── PLAN FILES (JSON) ────────────────────────────────────────────────────────
+// A plan file holds one or more plans. Importing adds them to Saved plans
+// and opens the first one, so the budget can move between computers.
+const PLAN_FILE_TYPE = 'aura-production-plan';
+
+const fileSafe = name => (name || 'production_plan').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'production_plan';
+
+async function exportPlanJson(all) {
+  const plans = all
+    ? (appState && appState.budgets) || []
+    : [Object.assign(snapshot(), { name: (state.projectName || '').trim() || 'Production plan', exportedAt: new Date().toISOString() })];
+  if (!plans.length) { toast('No saved plans to export yet'); return; }
+  const data = { type: PLAN_FILE_TYPE, version: 1, exportedAt: new Date().toISOString(), plans };
+  const filename = all ? 'production_plans.json' : `${fileSafe(state.projectName)}_plan.json`;
+  const r = await saveBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), filename);
+  if (r === 'needs-tap') downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), filename);
+  if (r !== 'cancelled' && r !== 'shared') toast(`Saved ${filename}`);
+}
+
+function importPlanFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    let data;
+    try { data = JSON.parse(reader.result); } catch (e) { toast('That file is not a valid plan file'); return; }
+    // Accepts a plan file, a single plan, or a full AuraInvoice backup
+    const list = Array.isArray(data && data.plans) ? data.plans
+      : Array.isArray(data && data.budgets) ? data.budgets
+      : data && (data.team || data.projectName || data.name) ? [data]
+      : [];
+    const plans = list.filter(x => x && typeof x === 'object');
+    if (!plans.length) { toast('No production plans found in that file'); return; }
+    if (!appState.budgets) appState.budgets = [];
+    let first = null, added = 0, replaced = 0;
+    plans.forEach(raw => {
+      const p = normalize(raw);
+      const name = (raw.name || p.projectName || 'Imported plan').trim();
+      const plan = Object.assign(JSON.parse(JSON.stringify(p)), {
+        overheadPcRentPerUser: true,
+        id: 'bgt_' + Math.random().toString(36).substr(2, 9),
+        name, projectName: name,
+        createdAt: raw.createdAt || new Date().toISOString()
+      });
+      const idx = appState.budgets.findIndex(b => (b.name || '').toLowerCase() === name.toLowerCase());
+      if (idx !== -1) {
+        if (confirm(`A plan named "${name}" is already saved here. Replace it with the one from the file?`)) {
+          plan.id = appState.budgets[idx].id;
+          appState.budgets[idx] = plan;
+          replaced++;
+        } else {
+          plan.name = plan.projectName = `${name} (imported)`;
+          appState.budgets.push(plan);
+          added++;
+        }
+      } else {
+        appState.budgets.push(plan);
+        added++;
+      }
+      if (!first) first = plan;
+    });
+    saveStateToLocalStorage();
+    renderSaved();
+    state = normalize(first);
+    rebuild();
+    showTab('calc');
+    toast(`Imported ${plural(added + replaced, 'plan')}, opened "${state.projectName}"`);
+  };
+  reader.readAsText(file);
 }
 
 function openExport(kind) {
@@ -8833,6 +8973,10 @@ function initProductionPlan(parentAppState, parentSaveState) {
     outs.get(key).push(el);
   });
 
+  root.querySelector('#ppJsonInput').addEventListener('change', e => {
+    importPlanFile(e.target.files[0]);
+    e.target.value = '';
+  });
   root.addEventListener('input', onInput);
   root.addEventListener('change', onInput);
   root.addEventListener('click', onClick);
