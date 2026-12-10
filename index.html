@@ -1889,6 +1889,80 @@ textarea.form-control {
   border-bottom: none;
 }
 
+.pp-bt-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pp-bt-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-areas: "x role total" ". meta meta";
+  align-items: center;
+  gap: 2px 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.875rem;
+}
+
+.pp-bt-x { grid-area: x; }
+.pp-bt-role { grid-area: role; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.pp-bt-total { grid-area: total; font-weight: 700; white-space: nowrap; }
+.pp-bt-meta {
+  grid-area: meta;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.pp-bt-meta .warn { color: var(--warning-color); font-weight: 600; }
+
+.pp-bt-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.pp-bt-step button,
+.pp-bt-x button {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0;
+}
+
+.pp-bt-x button { border: none; background: transparent; }
+.pp-bt-step button:disabled { opacity: 0.35; cursor: default; }
+
+.pp-bt-sum {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 0 4px;
+  font-weight: 700;
+}
+
+@media (max-width: 580px) {
+  .pp-btable { font-size: 0.8rem; }
+  .pp-btable td, .pp-btable th { padding-left: 3px; padding-right: 3px; white-space: normal; }
+  .pp-add { flex-wrap: wrap; }
+  .pp-add .form-select { flex: 1 1 100%; }
+  [data-panel="build"] .pp-side { position: static; max-height: none; overflow: visible; }
+}
+
 .pp-checks {
   display: flex;
   flex-wrap: wrap;
@@ -5392,26 +5466,39 @@ const __mod_production_plan = (() => {
 // ── REFERENCE DATA ───────────────────────────────────────────────────────────
 const TEMPLATES = [
   { role: "Founder / Director",     salary: 100000, isAnim: false },
-  { role: "Jr. Animator",           salary: 15000,  isAnim: true  },
-  { role: "Jr. CG Artist",          salary: 15000,  isAnim: false },
+  { role: "Jr. Animator",           salary: 18000,  isAnim: true  },
+  { role: "Jr. CG Artist",          salary: 18000,  isAnim: false },
   { role: "Lead Animator",          salary: 25000,  isAnim: true  },
-  { role: "Lead CG Artist",         salary: 25000,  isAnim: false },
-  { role: "Storyboard Artist",      salary: 18000,  isAnim: false },
-  { role: "3D Modeler",             salary: 18000,  isAnim: false },
+  { role: "Senior CG Artist",       salary: 25000,  isAnim: false },
+  { role: "Storyboard Artist",      salary: 20000,  isAnim: false },
+  { role: "3D Modeler",             salary: 20000,  isAnim: false },
   { role: "Lighting Artist",        salary: 20000,  isAnim: false },
   { role: "Lead Lighting Artist",   salary: 30000,  isAnim: false },
-  { role: "Rigging Artist",         salary: 18000,  isAnim: false },
-  { role: "Compositor",             salary: 18000,  isAnim: false },
-  { role: "Texture Artist",         salary: 16000,  isAnim: false },
-  { role: "Background Artist",      salary: 15000,  isAnim: false },
-  { role: "Character Designer",     salary: 20000,  isAnim: false },
-  { role: "VFX Artist",             salary: 20000,  isAnim: false },
-  { role: "Production Coordinator", salary: 22000,  isAnim: false },
-  { role: "Art Director",           salary: 40000,  isAnim: false },
-  { role: "Editor",                 salary: 18000,  isAnim: false },
-  { role: "Sound Designer",         salary: 16000,  isAnim: false },
-  { role: "Writer / Scriptwriter",  salary: 16000,  isAnim: false }
+  { role: "Rigging Artist",         salary: 20000,  isAnim: false },
+  { role: "Compositor",             salary: 20000,  isAnim: false },
+  { role: "Texture Artist",         salary: 18000,  isAnim: false },
+  { role: "Background Artist",      salary: 18000,  isAnim: false },
+  { role: "Character Designer",     salary: 22000,  isAnim: false },
+  { role: "VFX Artist",             salary: 22000,  isAnim: false },
+  { role: "Production Coordinator", salary: 45000,  isAnim: false },
+  { role: "Art Director",           salary: 50000,  isAnim: false },
+  { role: "Editor",                 salary: 20000,  isAnim: false },
+  { role: "Sound Designer",         salary: 18000,  isAnim: false },
+  { role: "Writer / Scriptwriter",  salary: 18000,  isAnim: false }
 ];
+
+// Salary range for each kind of role, used when a team is built from a
+// budget: nobody goes below the minimum, leads stop at their maximum.
+// Founders keep their own rate. Art director and coordinator have no cap.
+const MIN_SALARY = 18000;
+function salaryBand(role) {
+  const r = (role || '').toLowerCase();
+  if (/founder/.test(r)) return null;
+  if (/art director|coordinator|producer/.test(r)) return { min: 45000, max: Infinity };
+  if (/lead|senior/.test(r)) return { min: 25000, max: 35000 };
+  return { min: MIN_SALARY, max: Infinity };
+}
+const FOUNDER_COUNT = 2;
 
 const WORK_WEEK = { "mon-sat": 26, "mon-fri": 22 };
 
@@ -6431,75 +6518,84 @@ function finalFigures(t, sp) {
 const AUDIO_SHARES = { music: 40, sfx: 25, mix: 15, vo: 20 };
 const AUDIO_PART_LABEL = { music: 'Background score', sfx: 'Sound design', mix: 'Mix and mastering', vo: 'Voice-over artists' };
 
-function planTeam(p, budget, withFounder) {
-  const tmpl = role => TEMPLATES.find(t => t.role === role);
-  const make = role => {
-    const t = tmpl(role);
-    return Object.assign({ id: newMemberId(), role, salary: t.salary, base: t.salary, count: 1, isAnim: t.isAnim, enabled: true }, defaultSchedule(p, role));
+/**
+ * Share a team budget out as salaries: everyone's standard rate is scaled by
+ * one factor, kept inside their role's range, and rounded down to ₹500.
+ * Founders keep their rate. Returns the factor that was used.
+ */
+function fitSalaries(p, team, budget) {
+  const months = m => m.count * memberMonths(p, m);
+  const salaryAt = (m, f) => {
+    const band = salaryBand(m.role);
+    if (!band) return m.base;
+    return clamp(m.base * f, band.min, band.max);
   };
-  const team = [];
-  let left = budget;
+  const totalAt = f => team.reduce((s, m) => s + salaryAt(m, f) * months(m), 0);
+  let lo = 0, hi = 50;
+  if (totalAt(hi) <= budget) lo = hi;
+  for (let i = 0; i < 60 && hi - lo > 1e-6; i++) {
+    const mid = (lo + hi) / 2;
+    if (totalAt(mid) <= budget) lo = mid; else hi = mid;
+  }
+  team.forEach(m => {
+    const band = salaryBand(m.role);
+    m.salary = band ? Math.max(band.min, Math.floor(salaryAt(m, lo) / 500) * 500) : m.base;
+  });
+  return lo;
+}
+
+function planTeam(p, budget) {
+  const tmpl = role => TEMPLATES.find(t => t.role === role);
+  const make = (role, count = 1) => {
+    const t = tmpl(role);
+    return Object.assign({ id: newMemberId(), role, salary: t.salary, base: t.salary, count, isAnim: t.isAnim, enabled: true }, defaultSchedule(p, role));
+  };
+  const unit = m => m.base * memberMonths(p, m);
+  // Founders are always there
+  const team = [make('Founder / Director', FOUNDER_COUNT)];
+  let left = budget - unit(team[0]) * FOUNDER_COUNT;
   const count = role => (team.find(m => m.role === role) || { count: 0 }).count;
   const add = role => {
-    const m = team.find(x => x.role === role);
-    const cost = (m || make(role)).salary * memberMonths(p, m || make(role));
-    if (cost > left) return false;
-    if (m) m.count += 1; else team.push(make(role));
-    left -= cost;
+    const m = team.find(x => x.role === role) || make(role, 0);
+    if (unit(m) > left) return false;
+    if (!team.includes(m)) team.push(m);
+    m.count += 1;
+    left -= unit(m);
     return true;
   };
 
-  // A small core crew first, in order of need
-  ['Founder / Director', 'Lead Animator', 'Jr. Animator', 'Storyboard Artist', 'Writer / Scriptwriter',
-   'Character Designer', '3D Modeler', 'Rigging Artist', 'Lighting Artist', 'Compositor', 'Editor', 'Production Coordinator']
-    .filter(r => withFounder || r !== 'Founder / Director')
+  // One lead on each side, the people who run the show, then juniors
+  ['Lead Animator', 'Senior CG Artist', 'Jr. Animator', 'Jr. CG Artist', 'Production Coordinator', 'Storyboard Artist', 'Art Director']
     .forEach(add);
 
-  // Then grow around the animators, keeping support roles in proportion
-  for (let guard = 0; guard < 1000; guard++) {
-    const anim = count('Jr. Animator') + count('Lead Animator');
-    const needs = [
-      ['Lead Animator', Math.ceil(anim / 5)],
-      ['3D Modeler', Math.ceil(anim / 6)],
-      ['Lighting Artist', Math.ceil(anim / 6)],
-      ['Compositor', Math.ceil(anim / 6)],
-      ['Texture Artist', Math.floor(anim / 8)],
-      ['Storyboard Artist', Math.ceil(anim / 8)],
-      ['Rigging Artist', Math.ceil(anim / 10)],
-      ['Editor', Math.ceil(anim / 12)],
-      ['Art Director', anim >= 10 ? 1 : 0]
-    ];
-    const next = needs.find(([r, n]) => count(r) < n);
-    const role = next ? next[0] : 'Jr. Animator';
+  // Mostly juniors, animators and CG artists in turn; a second lead on a
+  // side once it has 6 juniors (never more than 2)
+  for (let guard = 0; guard < 2000; guard++) {
+    let role;
+    if (count('Lead Animator') < 2 && count('Jr. Animator') >= 6) role = 'Lead Animator';
+    else if (count('Senior CG Artist') < 2 && count('Jr. CG Artist') >= 6) role = 'Senior CG Artist';
+    else role = count('Jr. Animator') <= count('Jr. CG Artist') ? 'Jr. Animator' : 'Jr. CG Artist';
     if (add(role)) continue;
-    if (role !== 'Jr. Animator' && add('Jr. Animator')) continue;
+    const other = role === 'Jr. Animator' ? 'Jr. CG Artist' : 'Jr. Animator';
+    if (add(other)) continue;
     break;
   }
 
-  // Spread what is left as a salary rise (founders stay as they are)
-  const scalable = team.filter(m => !isFounder(m.role)).reduce((s, m) => s + m.salary * m.count * memberMonths(p, m), 0);
-  if (left > 0 && scalable > 0) {
-    const factor = 1 + left / scalable;
-    team.forEach(m => { if (!isFounder(m.role)) m.salary = Math.floor(m.salary * factor / 500) * 500; });
-  }
+  const factor = fitSalaries(p, team, budget);
   const total = team.reduce((s, m) => s + m.salary * m.count * memberMonths(p, m), 0);
-  return { team, total, left: budget - total };
+  return { team, total, left: budget - total, factor };
 }
 
 /**
- * A team the user picked by hand: the budget is shared out by rescaling
- * everyone's standard rate by one factor. Founders keep their rate.
+ * A team the user picked by hand: the budget is shared out again among
+ * everyone left, inside each role's salary range.
  */
 function planCustomTeam(p, budget, custom) {
   const team = custom.filter(c => c.count > 0).map(c => Object.assign({
     id: newMemberId(), role: c.role, salary: c.base, base: c.base, count: c.count, isAnim: c.isAnim, enabled: true
   }, defaultSchedule(p, c.role)));
-  const cost = (m, sal) => sal * m.count * memberMonths(p, m);
-  const fixedCost = team.filter(m => isFounder(m.role)).reduce((s, m) => s + cost(m, m.base), 0);
-  const scalableBase = team.filter(m => !isFounder(m.role)).reduce((s, m) => s + cost(m, m.base), 0);
-  const factor = scalableBase > 0 ? Math.max(0, (budget - fixedCost) / scalableBase) : 1;
-  team.forEach(m => { if (!isFounder(m.role)) m.salary = Math.floor(m.base * factor / 500) * 500; });
-  const total = team.reduce((s, m) => s + cost(m, m.salary), 0);
+  const factor = fitSalaries(p, team, budget);
+  const total = team.reduce((s, m) => s + m.salary * m.count * memberMonths(p, m), 0);
   return { team, total, left: budget - total, factor, custom: true };
 }
 
@@ -6544,7 +6640,7 @@ function applyBudget(base, b) {
   };
   result.cost = cost;
   if (cost.team > 0) {
-    result.team = b.customTeam ? planCustomTeam(p, cost.team, b.customTeam) : planTeam(p, cost.team, b.founder);
+    result.team = b.customTeam ? planCustomTeam(p, cost.team, b.customTeam) : planTeam(p, cost.team);
     p.team = result.team.team;
     p.toggleTeam = true;
     p.quoteSalaries = {};
@@ -7092,7 +7188,7 @@ function builderHtml() {
             <div class="pp-hint" data-out="bModeHint" style="margin-top:6px;"></div>
           </div>
           ${money('team', 'Production team (₹)')}
-          <div class="pp-checks"><label><input type="checkbox" data-b="founder" checked> Include a Founder / Director (₹1 L/month, full run)</label></div>
+          <div class="pp-hint">The team always has 2 founders. The rest is mostly Jr. Animators and Jr. CG Artists, with 1–2 Lead Animators and 1–2 Senior CG Artists. Salaries start at ₹18,000; leads ₹25,000–35,000; art director and coordinator from ₹45,000.</div>
           ${money('overhead', 'Studio overhead (₹)')}
           ${money('audio', 'Music and sound (₹)')}
           <div>
@@ -7322,27 +7418,38 @@ function renderBuilder() {
 
   if (result.team) {
     const r = result.team;
-    const stepBtn = (role, d, label) => `<button type="button" class="pp-icon-btn" style="width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;" data-act="bt-step" data-role="${esc(role)}" data-d="${d}" aria-label="${d > 0 ? 'One more' : 'One fewer'} ${esc(role)}">${label}</button>`;
     const rows = r.team.map(m => {
       const start = memberStart(plan, m), mo = memberMonths(plan, m);
-      const below = m.base && m.salary < m.base;
-      return `<tr>
-        <td><span style="display:inline-flex;align-items:center;gap:4px;"><button type="button" class="pp-icon-btn" style="width:22px;height:22px;" data-act="bt-remove" data-role="${esc(m.role)}" aria-label="Remove ${esc(m.role)}">${REMOVE_ICON}</button>${esc(m.role)}</span></td>
-        <td><span style="display:inline-flex;align-items:center;gap:4px;">${stepBtn(m.role, -1, '−')}${m.count}${stepBtn(m.role, 1, '+')}</span></td>
-        <td${below ? ' class="warn" title="Below the standard rate of ' + inrFull(m.base) + '"' : ''}>${inrFull(m.salary)}</td><td>M${start}–M${start + mo - 1}</td><td>${inr(m.salary * m.count * mo)}</td></tr>`;
+      const locked = isFounder(m.role);
+      const band = salaryBand(m.role);
+      const atMin = band && m.salary <= band.min && m.base * r.factor < band.min;
+      const atMax = band && band.max < Infinity && m.salary >= band.max;
+      const role = esc(m.role);
+      return `<div class="pp-bt-row">
+        <span class="pp-bt-x">${locked ? '' : `<button type="button" data-act="bt-remove" data-role="${role}" aria-label="Remove ${role}">${REMOVE_ICON}</button>`}</span>
+        <span class="pp-bt-role">${role}</span>
+        <span class="pp-bt-total">${inr(m.salary * m.count * mo)}</span>
+        <span class="pp-bt-meta">
+          <span class="pp-bt-step">
+            <button type="button" data-act="bt-step" data-role="${role}" data-d="-1" aria-label="One fewer ${role}" ${locked ? 'disabled' : ''}>−</button>
+            ${m.count}
+            <button type="button" data-act="bt-step" data-role="${role}" data-d="1" aria-label="One more ${role}" ${locked ? 'disabled' : ''}>+</button>
+          </span>
+          <span${atMin ? ' class="warn" title="Held at the minimum for this role"' : ''}>${inrFull(m.salary)}/mo${atMin ? ' (min)' : atMax ? ' (max)' : ''}</span>
+          <span>M${start}–M${start + mo - 1}</span>
+        </span>
+      </div>`;
     }).join('');
     const ratePct = r.custom ? Math.round(r.factor * 100) : 0;
     blocks.push(`
       <div class="pp-sub">
         <div class="pp-row"><span class="pp-row-title">Production team</span><span class="pp-hint">${plural(r.team.reduce((s, m) => s + m.count, 0), 'person').replace('persons', 'people')}</span></div>
-        ${r.team.length ? `<table class="pp-btable">
-          <thead><tr><th>Role</th><th>People</th><th>₹ / month</th><th>Months</th><th>Total</th></tr></thead>
-          <tbody>${rows}<tr class="total"><td>Team total</td><td></td><td></td><td></td><td>${inrFull(r.total)}</td></tr></tbody>
-        </table>` : `<div class="pp-empty">${r.custom ? 'No one on the team. Add a role below.' : 'This budget is too small for even one person for their months.'}</div>`}
+        ${r.team.length ? `<div class="pp-bt-list">${rows}<div class="pp-bt-sum"><span>Team total</span><span>${inrFull(r.total)}</span></div></div>` : `<div class="pp-empty">${r.custom ? 'No one on the team. Add a role below.' : 'This budget is too small for even one person for their months.'}</div>`}
         <div class="pp-hint">Cost budget ${inrFull(result.cost.team)}${builder.mode === 'price' ? ` (from ${inrFull(builder.team)} client price)` : ''}${r.left > 0 ? ` · ${inrFull(r.left)} left over after rounding salaries` : ''}.</div>
-        ${r.custom ? `<div class="pp-hint">You picked this team, so the budget is shared out by rescaling everyone's standard rate (founders stay as they are): salaries are at <strong${ratePct < 100 ? ' class="warn"' : ''}>${ratePct}%</strong> of standard${ratePct < 100 ? '. Remove someone or raise the team budget to bring them up' : ''}. <button type="button" class="pp-link" data-act="bt-auto">Build the team automatically again</button></div>` : '<div class="pp-hint">Add or remove people and the team budget is shared out again among everyone left.</div>'}
+        ${r.left < 0 ? `<div class="pp-hint"><span class="warn">${inrFull(-r.left)} over the team budget: the founders and the minimum salaries cost more than it allows. Remove someone or raise the team budget.</span></div>` : ''}
+        ${r.custom ? `<div class="pp-hint">You picked this team, so the budget is shared out again among everyone, inside each role's salary range (founders stay as they are): salaries are at about <strong${ratePct < 100 ? ' class="warn"' : ''}>${ratePct}%</strong> of the standard rate. <button type="button" class="pp-link" data-act="bt-auto">Build the team automatically again</button></div>` : '<div class="pp-hint">Add or remove people and the team budget is shared out again among everyone left. Founders stay at 2.</div>'}
         <div class="pp-add" style="margin-top:4px;">
-          <select class="form-select" id="ppBtRole" aria-label="Role to add">${TEMPLATES.map(t => `<option value="${esc(t.role)}">${esc(t.role)} · ${inr(t.salary)}/mo</option>`).join('')}</select>
+          <select class="form-select" id="ppBtRole" aria-label="Role to add">${TEMPLATES.filter(t => !isFounder(t.role)).map(t => `<option value="${esc(t.role)}">${esc(t.role)} · ${inr(t.salary)}/mo</option>`).join('')}</select>
           <button type="button" class="btn btn-secondary btn-sm" data-act="bt-add">Add</button>
         </div>
       </div>`);
@@ -7454,6 +7561,7 @@ function editBuilderTeam(role, delta) {
       ? result.team.team.map(m => ({ role: m.role, count: m.count, base: m.base || m.salary, isAnim: m.isAnim }))
       : [];
   }
+  if (isFounder(role)) return;
   let c = builder.customTeam.find(x => x.role === role);
   if (!c && delta > 0) {
     const t = TEMPLATES.find(x => x.role === role) || { salary: 15000, isAnim: /anim/i.test(role) };
