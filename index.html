@@ -2588,6 +2588,7 @@ textarea.form-control {
 .pp-note strong { color: var(--text-primary); }
 .pp-note .good { color: var(--success-color); font-weight: 600; }
 .pp-note .warn { color: var(--warning-color); font-weight: 600; }
+.pp-btable td.warn, .pp-hint .warn, .pp-sub .warn { color: var(--warning-color); font-weight: 600; }
 .pp-note .bad { color: var(--danger-color); font-weight: 600; }
 
 /* Saved plans */
@@ -6434,7 +6435,7 @@ function planTeam(p, budget, withFounder) {
   const tmpl = role => TEMPLATES.find(t => t.role === role);
   const make = role => {
     const t = tmpl(role);
-    return Object.assign({ id: newMemberId(), role, salary: t.salary, count: 1, isAnim: t.isAnim, enabled: true }, defaultSchedule(p, role));
+    return Object.assign({ id: newMemberId(), role, salary: t.salary, base: t.salary, count: 1, isAnim: t.isAnim, enabled: true }, defaultSchedule(p, role));
   };
   const team = [];
   let left = budget;
@@ -6485,6 +6486,23 @@ function planTeam(p, budget, withFounder) {
   return { team, total, left: budget - total };
 }
 
+/**
+ * A team the user picked by hand: the budget is shared out by rescaling
+ * everyone's standard rate by one factor. Founders keep their rate.
+ */
+function planCustomTeam(p, budget, custom) {
+  const team = custom.filter(c => c.count > 0).map(c => Object.assign({
+    id: newMemberId(), role: c.role, salary: c.base, base: c.base, count: c.count, isAnim: c.isAnim, enabled: true
+  }, defaultSchedule(p, c.role)));
+  const cost = (m, sal) => sal * m.count * memberMonths(p, m);
+  const fixedCost = team.filter(m => isFounder(m.role)).reduce((s, m) => s + cost(m, m.base), 0);
+  const scalableBase = team.filter(m => !isFounder(m.role)).reduce((s, m) => s + cost(m, m.base), 0);
+  const factor = scalableBase > 0 ? Math.max(0, (budget - fixedCost) / scalableBase) : 1;
+  team.forEach(m => { if (!isFounder(m.role)) m.salary = Math.floor(m.base * factor / 500) * 500; });
+  const total = team.reduce((s, m) => s + cost(m, m.salary), 0);
+  return { team, total, left: budget - total, factor, custom: true };
+}
+
 function planOverhead(p, budget, personMonths) {
   const dl = Math.max(1, p.deadlineMonths);
   const pcCap = personMonths > 0 ? Math.floor(budget * 0.35 / personMonths / 100) * 100 : 0;
@@ -6526,7 +6544,7 @@ function applyBudget(base, b) {
   };
   result.cost = cost;
   if (cost.team > 0) {
-    result.team = planTeam(p, cost.team, b.founder);
+    result.team = b.customTeam ? planCustomTeam(p, cost.team, b.customTeam) : planTeam(p, cost.team, b.founder);
     p.team = result.team.team;
     p.toggleTeam = true;
     p.quoteSalaries = {};
@@ -6576,7 +6594,10 @@ function applyBudget(base, b) {
  */
 function splitFinal(base, b) {
   const t = compute(base);
-  const profit = b.profitBy === 'pct' ? b.final - b.final / (1 + b.profitPct / 100) : b.profitAmt;
+  // A typed % is either a share of the final budget, or a markup on cost
+  const profit = b.profitBy === 'pct'
+    ? (b.pctBase === 'final' ? b.final * b.profitPct / 100 : b.final - b.final / (1 + b.profitPct / 100))
+    : b.profitAmt;
   const cost = b.final - profit;
   const other = t.ip + t.ai.inr + t.aiVo.inr + t.addl;
   const avail = cost - other;
@@ -7037,7 +7058,14 @@ function builderHtml() {
           ${field('final', 'Final budget, all in (₹)')}
           <div class="pp-fields">
             ${field('profitAmt', 'Profit (₹)')}
-            ${field('profitPct', 'Profit (% on cost)')}
+            ${field('profitPct', 'Profit (%)')}
+          </div>
+          <div class="pp-row">
+            <span class="pp-hint">Profit % is</span>
+            <div class="pp-seg" style="flex:1;max-width:340px;">
+              <button type="button" data-act="b-pctbase" data-base="final" class="active">of the final budget</button>
+              <button type="button" data-act="b-pctbase" data-base="cost">on top of cost</button>
+            </div>
           </div>
           <div>
             <div class="pp-hint" style="margin-bottom:6px;">Split what is left between</div>
@@ -7211,7 +7239,9 @@ let activeTab = 'calc';
 const builder = {
   mode: 'price', team: 0, overhead: 0, audio: 0, founder: true, parts: { music: true, sfx: true, mix: true, vo: true },
   // Final budget: the boxes below are filled from it and stay editable
-  final: 0, profitBy: 'pct', profitAmt: 0, profitPct: 0, shares: null
+  final: 0, profitBy: 'pct', profitAmt: 0, profitPct: 0, pctBase: 'final', shares: null,
+  // Team picked by hand on this page: [{ role, count, base, isAnim }], or null for automatic
+  customTeam: null
 };
 let builderShown = false;
 const hasBudget = () => builder.team > 0 || builder.overhead > 0 || builder.audio > 0;
@@ -7233,8 +7263,8 @@ function showTab(tab) {
         ? { team: Math.round(t.teamCost / total * 100), overhead: Math.round(t.overheadTotal / total * 100), audio: Math.round(t.audio / total * 100) }
         : { team: 60, overhead: 30, audio: 10 };
       if (!builderShown) {
-        builder.profitPct = state.toggleProfit ? state.profitPct : 0;
-        root.querySelector('[data-b="profitPct"]').value = builder.profitPct || '';
+        builder.profitPct = 30;
+        root.querySelector('[data-b="profitPct"]').value = builder.profitPct;
       }
       ['team', 'overhead', 'audio'].forEach(k => { root.querySelector(`[data-b="share_${k}"]`).value = builder.shares[k]; });
     }
@@ -7283,7 +7313,8 @@ function renderBuilder() {
           <div class="pp-row-title">Final budget</div>
           <div class="pp-line"><span>Client pays${sp.addon ? ' (with audio add-on)' : ''}</span><strong>${inrFull(sp.grandTotal)}</strong></div>
           <div class="pp-line"><span>Your cost</span><strong>${inrFull(t.baseCost)}</strong></div>
-          <div class="pp-line"><span>Your profit</span><strong class="good">${inrFull(fin.profit)} · ${pct(fin.realPct)}</strong></div>
+          <div class="pp-line"><span>Your profit</span><strong class="good">${inrFull(fin.profit)}</strong></div>
+          <div class="pp-hint">${pct(sp.grandTotal > 0 ? fin.profit / sp.grandTotal * 100 : 0)} of the final budget · ${pct(fin.realPct)} on top of cost</div>
           <div class="pp-hint">Profit margin will be set to ${pct(plan.profitPct)}${result.team && result.team.left > 0 && !(result.overhead) ? ` (${inrFull(result.team.left)} of the team budget could not be used, so it becomes profit)` : ''} so the total comes to the final budget${t.commPct > 0 ? `; profit is after ${inrFull(fin.commission)} commission` : ''}${state.roundStep > 0 ? '. Rounding the total up is on in the Calculator, so the price may end slightly higher' : ''}.</div>
         </div>`
       : `<div class="pp-sub"><span class="warn">These parts cost more than the final budget allows. Lower a box below or raise the final budget.</span></div>`);
@@ -7291,18 +7322,29 @@ function renderBuilder() {
 
   if (result.team) {
     const r = result.team;
+    const stepBtn = (role, d, label) => `<button type="button" class="pp-icon-btn" style="width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;" data-act="bt-step" data-role="${esc(role)}" data-d="${d}" aria-label="${d > 0 ? 'One more' : 'One fewer'} ${esc(role)}">${label}</button>`;
     const rows = r.team.map(m => {
       const start = memberStart(plan, m), mo = memberMonths(plan, m);
-      return `<tr><td>${esc(m.role)}</td><td>${m.count}</td><td>${inrFull(m.salary)}</td><td>M${start}–M${start + mo - 1}</td><td>${inr(m.salary * m.count * mo)}</td></tr>`;
+      const below = m.base && m.salary < m.base;
+      return `<tr>
+        <td><span style="display:inline-flex;align-items:center;gap:4px;"><button type="button" class="pp-icon-btn" style="width:22px;height:22px;" data-act="bt-remove" data-role="${esc(m.role)}" aria-label="Remove ${esc(m.role)}">${REMOVE_ICON}</button>${esc(m.role)}</span></td>
+        <td><span style="display:inline-flex;align-items:center;gap:4px;">${stepBtn(m.role, -1, '−')}${m.count}${stepBtn(m.role, 1, '+')}</span></td>
+        <td${below ? ' class="warn" title="Below the standard rate of ' + inrFull(m.base) + '"' : ''}>${inrFull(m.salary)}</td><td>M${start}–M${start + mo - 1}</td><td>${inr(m.salary * m.count * mo)}</td></tr>`;
     }).join('');
+    const ratePct = r.custom ? Math.round(r.factor * 100) : 0;
     blocks.push(`
       <div class="pp-sub">
         <div class="pp-row"><span class="pp-row-title">Production team</span><span class="pp-hint">${plural(r.team.reduce((s, m) => s + m.count, 0), 'person').replace('persons', 'people')}</span></div>
         ${r.team.length ? `<table class="pp-btable">
           <thead><tr><th>Role</th><th>People</th><th>₹ / month</th><th>Months</th><th>Total</th></tr></thead>
           <tbody>${rows}<tr class="total"><td>Team total</td><td></td><td></td><td></td><td>${inrFull(r.total)}</td></tr></tbody>
-        </table>` : '<div class="pp-empty">This budget is too small for even one person for their months.</div>'}
+        </table>` : `<div class="pp-empty">${r.custom ? 'No one on the team. Add a role below.' : 'This budget is too small for even one person for their months.'}</div>`}
         <div class="pp-hint">Cost budget ${inrFull(result.cost.team)}${builder.mode === 'price' ? ` (from ${inrFull(builder.team)} client price)` : ''}${r.left > 0 ? ` · ${inrFull(r.left)} left over after rounding salaries` : ''}.</div>
+        ${r.custom ? `<div class="pp-hint">You picked this team, so the budget is shared out by rescaling everyone's standard rate (founders stay as they are): salaries are at <strong${ratePct < 100 ? ' class="warn"' : ''}>${ratePct}%</strong> of standard${ratePct < 100 ? '. Remove someone or raise the team budget to bring them up' : ''}. <button type="button" class="pp-link" data-act="bt-auto">Build the team automatically again</button></div>` : '<div class="pp-hint">Add or remove people and the team budget is shared out again among everyone left.</div>'}
+        <div class="pp-add" style="margin-top:4px;">
+          <select class="form-select" id="ppBtRole" aria-label="Role to add">${TEMPLATES.map(t => `<option value="${esc(t.role)}">${esc(t.role)} · ${inr(t.salary)}/mo</option>`).join('')}</select>
+          <button type="button" class="btn btn-secondary btn-sm" data-act="bt-add">Add</button>
+        </div>
       </div>`);
   }
   if (result.overhead) {
@@ -7395,8 +7437,34 @@ function fillFromFinal(typing) {
     if (el && el !== typing) el.value = val;
   };
   if (builder.profitBy === 'pct') { builder.profitAmt = Math.round(sp.profit); set('profitAmt', builder.profitAmt); }
-  else { builder.profitPct = sp.cost > 0 ? Math.round(sp.profit / sp.cost * 1000) / 10 : 0; set('profitPct', builder.profitPct); }
+  else {
+    const basis = builder.pctBase === 'final' ? builder.final : sp.cost;
+    builder.profitPct = basis > 0 ? Math.round(sp.profit / basis * 1000) / 10 : 0;
+    set('profitPct', builder.profitPct);
+  }
   ['team', 'overhead', 'audio'].forEach(k => { builder[k] = sp.parts[k]; set(k, sp.parts[k] > 0 ? sp.parts[k] : ''); });
+}
+
+// Add or remove people in the builder's team; the team budget is then
+// shared out again among everyone left
+function editBuilderTeam(role, delta) {
+  if (!builder.customTeam) {
+    const { result } = applyBudget(state, builder);
+    builder.customTeam = result.team
+      ? result.team.team.map(m => ({ role: m.role, count: m.count, base: m.base || m.salary, isAnim: m.isAnim }))
+      : [];
+  }
+  let c = builder.customTeam.find(x => x.role === role);
+  if (!c && delta > 0) {
+    const t = TEMPLATES.find(x => x.role === role) || { salary: 15000, isAnim: /anim/i.test(role) };
+    c = { role, count: 0, base: t.salary, isAnim: t.isAnim };
+    builder.customTeam.push(c);
+  }
+  if (c) {
+    c.count = delta === -Infinity ? 0 : Math.max(0, c.count + delta);
+    builder.customTeam = builder.customTeam.filter(x => x.count > 0);
+  }
+  renderBuilder();
 }
 
 function clearFinal() {
@@ -8068,6 +8136,23 @@ function onClick(e) {
     case 'tab': showTab(actEl.dataset.tab); break;
     case 'b-current': fillBuilderFromPlan(); break;
     case 'b-final-clear': clearFinal(); break;
+    case 'b-pctbase':
+      builder.pctBase = actEl.dataset.base;
+      root.querySelectorAll('[data-act="b-pctbase"]').forEach(b => b.classList.toggle('active', b.dataset.base === builder.pctBase));
+      if (builder.final > 0) fillFromFinal(null);
+      renderBuilder();
+      break;
+    case 'bt-step': editBuilderTeam(actEl.dataset.role, parseInt(actEl.dataset.d)); break;
+    case 'bt-remove': editBuilderTeam(actEl.dataset.role, -Infinity); break;
+    case 'bt-add': {
+      const sel = root.querySelector('#ppBtRole');
+      if (sel) editBuilderTeam(sel.value, 1);
+      break;
+    }
+    case 'bt-auto':
+      builder.customTeam = null;
+      renderBuilder();
+      break;
     case 'b-mode':
       builder.mode = actEl.dataset.mode;
       root.querySelectorAll('[data-act="b-mode"]').forEach(b => b.classList.toggle('active', b.dataset.mode === builder.mode));
