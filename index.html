@@ -6533,7 +6533,7 @@ function applyBudget(base, b) {
   }
   // Client-price mode: what the team could not use goes to overhead, so the
   // total still lands on the typed amounts
-  if (asPrice && result.team && result.team.left > 0 && cost.overhead > 0) cost.overhead += result.team.left;
+  if ((asPrice || b.final > 0) && result.team && result.team.left > 0 && cost.overhead > 0) cost.overhead += result.team.left;
   if (cost.overhead > 0) {
     const active = p.toggleTeam ? p.team.filter(m => m.enabled !== false) : [];
     const pm = active.reduce((s, m) => s + m.count * memberMonths(p, m), 0);
@@ -6553,7 +6553,43 @@ function applyBudget(base, b) {
       if (a[k] > 0) { p[k + 'Mode'] = 'fixed'; p[k + 'FixedAmt'] = a[k]; }
     });
   }
+  // Final budget: set the profit margin so the client pays exactly that
+  // (main package plus the audio add-on, with AI, IP and additional items)
+  if (b.final > 0) {
+    const t = compute(p);
+    const marked = t.productionRun + t.addlMarkup + (t.audioSeparate ? 0 : t.audio);
+    const fixed = t.ip + t.ai.inr + t.aiVo.inr + t.addlAtCost + t.audioPrice;
+    const m = marked > 0 ? (b.final - fixed) / marked - 1 : -1;
+    result.final = { marked, fixed, margin: m * 100, ok: m >= 0 };
+    if (m >= 0) {
+      p.toggleProfit = true;
+      p.profitPct = Math.round(m * 1e6) / 1e4; // 4 decimals keeps the total within a few rupees
+    }
+  }
   return { plan: p, result };
+}
+
+/**
+ * Split a final budget into cost budgets for the team, overhead and audio:
+ * cost = final − profit, minus what the plan already spends on AI, IP and
+ * additional items; the rest is shared out by the chosen percentages.
+ */
+function splitFinal(base, b) {
+  const t = compute(base);
+  const profit = b.profitBy === 'pct' ? b.final - b.final / (1 + b.profitPct / 100) : b.profitAmt;
+  const cost = b.final - profit;
+  const other = t.ip + t.ai.inr + t.aiVo.inr + t.addl;
+  const avail = cost - other;
+  const sh = b.shares;
+  const sum = (sh.team || 0) + (sh.overhead || 0) + (sh.audio || 0);
+  let parts = { team: 0, overhead: 0, audio: 0 };
+  if (avail > 0 && sum > 0) {
+    parts.team = Math.floor(avail * (sh.team || 0) / sum);
+    parts.overhead = Math.floor(avail * (sh.overhead || 0) / sum);
+    parts.audio = sh.audio > 0 ? Math.floor(avail) - parts.team - parts.overhead : 0;
+    if (!(sh.audio > 0)) parts.overhead = Math.floor(avail) - parts.team;
+  }
+  return { profit, cost, other, avail, parts };
 }
 
 // ── MODULE STATE ─────────────────────────────────────────────────────────────
@@ -6986,16 +7022,40 @@ function shellHtml() {
 
 function builderHtml() {
   const money = (key, label) => `<label class="pp-field"><span>${label}</span><input type="number" inputmode="decimal" class="form-control" data-b="${key}" min="0" step="any" placeholder="Leave empty to keep as is"></label>`;
+  const field = (key, label, attrs = 'min="0" step="any"') => `<label class="pp-field"><span>${label}</span><input type="number" inputmode="decimal" class="form-control" data-b="${key}" ${attrs}></label>`;
   return `
     <div class="pp-grid">
       <div class="pp-col">
+        <div class="pp-card pp-sec" style="padding:20px;display:flex;flex-direction:column;gap:14px;">
+          <div class="pp-row">
+            <div>
+              <div class="pp-row-title">Start from a final budget</div>
+              <div class="pp-hint">Optional. Type what the client will pay in total and the profit you want. The rest is split into team, overhead and audio below, and you can still change those boxes.</div>
+            </div>
+            <button type="button" class="pp-link" data-act="b-final-clear" data-out="bFinalClear"></button>
+          </div>
+          ${field('final', 'Final budget, all in (₹)')}
+          <div class="pp-fields">
+            ${field('profitAmt', 'Profit (₹)')}
+            ${field('profitPct', 'Profit (% on cost)')}
+          </div>
+          <div>
+            <div class="pp-hint" style="margin-bottom:6px;">Split what is left between</div>
+            <div class="pp-fields pp-fields-3">
+              ${field('share_team', 'Team (%)', 'min="0" step="1"')}
+              ${field('share_overhead', 'Overhead (%)', 'min="0" step="1"')}
+              ${field('share_audio', 'Audio (%)', 'min="0" step="1"')}
+            </div>
+          </div>
+          <div class="pp-hint" data-out="bFinalHint"></div>
+        </div>
         <div class="pp-card pp-sec" style="padding:20px;display:flex;flex-direction:column;gap:14px;">
           <div>
             <div class="pp-row-title">Your budget for each part</div>
             <div class="pp-hint">Type an amount for each part. A team, overhead and audio are built to match, using the project and schedule from the Calculator tab.</div>
           </div>
           <div class="pp-hint" data-out="bScope"></div>
-          <div>
+          <div data-out-hide="bMode">
             <div class="pp-hint" style="margin-bottom:6px;">These amounts are</div>
             <div class="pp-seg" data-bmode>
               <button type="button" data-act="b-mode" data-mode="price" class="active">What the client pays</button>
@@ -7148,7 +7208,12 @@ function onAddl(el, committed) {
 
 // ── BUILD FROM BUDGET: UI ────────────────────────────────────────────────────
 let activeTab = 'calc';
-const builder = { mode: 'price', team: 0, overhead: 0, audio: 0, founder: true, parts: { music: true, sfx: true, mix: true, vo: true } };
+const builder = {
+  mode: 'price', team: 0, overhead: 0, audio: 0, founder: true, parts: { music: true, sfx: true, mix: true, vo: true },
+  // Final budget: the boxes below are filled from it and stay editable
+  final: 0, profitBy: 'pct', profitAmt: 0, profitPct: 0, shares: null
+};
+let builderShown = false;
 const hasBudget = () => builder.team > 0 || builder.overhead > 0 || builder.audio > 0;
 
 function showTab(tab) {
@@ -7159,17 +7224,46 @@ function showTab(tab) {
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   root.querySelectorAll('[data-panel]').forEach(el => { el.hidden = el.dataset.panel !== tab; });
-  if (tab === 'build') renderBuilder();
+  if (tab === 'build') {
+    if (!builder.shares) {
+      const t = compute(state);
+      const total = t.teamCost + t.overheadTotal + t.audio;
+      // Use the plan's own split when it has all three parts, else 60 / 30 / 10
+      builder.shares = t.teamCost > 0 && t.overheadTotal > 0 && t.audio > 0
+        ? { team: Math.round(t.teamCost / total * 100), overhead: Math.round(t.overheadTotal / total * 100), audio: Math.round(t.audio / total * 100) }
+        : { team: 60, overhead: 30, audio: 10 };
+      if (!builderShown) {
+        builder.profitPct = state.toggleProfit ? state.profitPct : 0;
+        root.querySelector('[data-b="profitPct"]').value = builder.profitPct || '';
+      }
+      ['team', 'overhead', 'audio'].forEach(k => { root.querySelector(`[data-b="share_${k}"]`).value = builder.shares[k]; });
+    }
+    builderShown = true;
+    renderBuilder();
+  }
 }
 
 function renderBuilder() {
   const t0 = compute(state);
   out('bScope', `${t0.isSeries ? `${state.episodes} × ${state.epMins} min` : `${t0.totalMins} min movie`} · ${plural(t0.dl, 'month')}` +
     (state.togglePreProd ? ` · pre-production M1–M${state.preProdMonths}, production from M${t0.productionStart}` : '') + '. Change these in the Calculator tab.');
+  const finalOn = builder.final > 0;
+  root.querySelectorAll('[data-out-hide="bMode"]').forEach(el => { el.hidden = finalOn; });
+  root.querySelectorAll('[data-act="b-mode"]').forEach(b => b.classList.toggle('active', b.dataset.mode === builder.mode));
+  out('bFinalClear', finalOn ? 'Clear' : '');
+  outs.get('bFinalClear').forEach(el => { el.hidden = !finalOn; });
+  if (finalOn) {
+    const f = splitFinal(state, builder);
+    out('bFinalHint', f.avail > 0
+      ? `Cost ${inrFull(f.cost)} = final ${inrFull(builder.final)} − profit ${inrFull(f.profit)}. AI, IP and additional items already take ${inrFull(f.other)}, so ${inrFull(f.avail)} is split into the boxes below as cost. Change those boxes and the profit moves; the final budget stays fixed.`
+      : `<span class="warn">After the profit, the cost is ${inrFull(f.cost)}, but AI, IP and additional items already take ${inrFull(f.other)}. Lower the profit or raise the final budget.</span>`, true);
+  } else {
+    out('bFinalHint', '');
+  }
   const m = state.toggleProfit ? state.profitPct : 0;
   out('bModeHint', builder.mode === 'price'
-    ? `Team and overhead are divided by your ${m}% margin to get the cost budget${state.audioSeparate ? `; audio by its ${state.clientAudioAtCost ? 0 : state.clientAudioMarkupPct}% markup` : ''}. AI, IP and additional items are added on top as before.`
-    : `Your ${m}% margin is added on top for the client price.`);
+    ? `Team and overhead are divided by your ${pct(m)} margin to get the cost budget${state.audioSeparate ? `; audio by its ${state.clientAudioAtCost ? 0 : state.clientAudioMarkupPct}% markup` : ''}. AI, IP and additional items are added on top as before.`
+    : `Your ${pct(m)} margin is added on top for the client price.`);
   const applyBtn = root.querySelector('[data-act="b-apply"]');
   if (!hasBudget()) {
     applyBtn.disabled = true;
@@ -7181,6 +7275,19 @@ function renderBuilder() {
   const sp = clientSplit(plan, t);
   applyBtn.disabled = false;
   const blocks = [];
+
+  if (result.final) {
+    const fin = finalFigures(t, sp);
+    blocks.push(result.final.ok
+      ? `<div class="pp-sub">
+          <div class="pp-row-title">Final budget</div>
+          <div class="pp-line"><span>Client pays${sp.addon ? ' (with audio add-on)' : ''}</span><strong>${inrFull(sp.grandTotal)}</strong></div>
+          <div class="pp-line"><span>Your cost</span><strong>${inrFull(t.baseCost)}</strong></div>
+          <div class="pp-line"><span>Your profit</span><strong class="good">${inrFull(fin.profit)} · ${pct(fin.realPct)}</strong></div>
+          <div class="pp-hint">Profit margin will be set to ${pct(plan.profitPct)}${result.team && result.team.left > 0 && !(result.overhead) ? ` (${inrFull(result.team.left)} of the team budget could not be used, so it becomes profit)` : ''} so the total comes to the final budget${t.commPct > 0 ? `; profit is after ${inrFull(fin.commission)} commission` : ''}${state.roundStep > 0 ? '. Rounding the total up is on in the Calculator, so the price may end slightly higher' : ''}.</div>
+        </div>`
+      : `<div class="pp-sub"><span class="warn">These parts cost more than the final budget allows. Lower a box below or raise the final budget.</span></div>`);
+  }
 
   if (result.team) {
     const r = result.team;
@@ -7265,9 +7372,36 @@ function renderBuilder() {
 
 function onBuilder(el) {
   const k = el.dataset.b;
+  const n = parseFloat(el.value);
+  const v = n > 0 ? n : 0;
+  let resplit = false;
   if (k === 'founder') builder.founder = el.checked;
   else if (k === 'part') builder.parts[el.dataset.part] = el.checked;
-  else { const n = parseFloat(el.value); builder[k] = n > 0 ? n : 0; }
+  else if (k === 'final') { builder.final = v; resplit = true; }
+  else if (k === 'profitAmt') { builder.profitAmt = v; builder.profitBy = 'amt'; resplit = true; }
+  else if (k === 'profitPct') { builder.profitPct = v; builder.profitBy = 'pct'; resplit = true; }
+  else if (k.startsWith('share_')) { builder.shares[k.slice(6)] = v; resplit = true; }
+  else builder[k] = v;
+  if (resplit && builder.final > 0) fillFromFinal(el);
+  renderBuilder();
+}
+
+// Fill the profit box that was not typed in, and the three part boxes
+function fillFromFinal(typing) {
+  const sp = splitFinal(state, builder);
+  builder.mode = 'cost';
+  const set = (key, val) => {
+    const el = root.querySelector(`[data-b="${key}"]`);
+    if (el && el !== typing) el.value = val;
+  };
+  if (builder.profitBy === 'pct') { builder.profitAmt = Math.round(sp.profit); set('profitAmt', builder.profitAmt); }
+  else { builder.profitPct = sp.cost > 0 ? Math.round(sp.profit / sp.cost * 1000) / 10 : 0; set('profitPct', builder.profitPct); }
+  ['team', 'overhead', 'audio'].forEach(k => { builder[k] = sp.parts[k]; set(k, sp.parts[k] > 0 ? sp.parts[k] : ''); });
+}
+
+function clearFinal() {
+  builder.final = 0;
+  root.querySelector('[data-b="final"]').value = '';
   renderBuilder();
 }
 
@@ -7499,7 +7633,7 @@ function render() {
   out('kpiSub', `Real profit ${pct(f.realPct)} on cost` +
     (t.commPct > 0 ? `, after ${inr(f.commission)} commission` : '') +
     (sp.addon ? ', if the client takes the audio add-on' : '') + '. ' +
-    `The ${t.profitPct}% margin applies to team, overhead${t.audioSeparate ? '' : ', audio'}${t.addlMarkup > 0 ? ' and marked-up items' : ''}; IP${t.addlAtCost > 0 ? ', AI and at-cost items are' : ' and AI are'} passed through at cost.` +
+    `The ${pct(t.profitPct)} margin applies to ${['team', 'overhead', t.audioSeparate ? '' : 'audio', t.addlMarkup > 0 ? 'marked-up items' : ''].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1')}; IP${t.addlAtCost > 0 ? ', AI and at-cost items are' : ' and AI are'} passed through at cost.` +
     (t.burnPeak > 0 ? ` Burn is the monthly average; the busiest month is M${t.burnPeakMonth} at ${inr(t.burnPeak)}.` : ''));
   out('lineTeam', inr(t.teamCost));
   out('lineOverhead', inr(t.overheadTotal));
@@ -7933,6 +8067,7 @@ function onClick(e) {
     case 'add-member': addMember(); break;
     case 'tab': showTab(actEl.dataset.tab); break;
     case 'b-current': fillBuilderFromPlan(); break;
+    case 'b-final-clear': clearFinal(); break;
     case 'b-mode':
       builder.mode = actEl.dataset.mode;
       root.querySelectorAll('[data-act="b-mode"]').forEach(b => b.classList.toggle('active', b.dataset.mode === builder.mode));
@@ -8136,7 +8271,7 @@ function internalSheet(t) {
         ${(() => {
           const f = finalFigures(t, sq);
           const notes = [t.commPct > 0 ? `After ${inr(f.commission)} commission` : '', sq.delta ? `Includes ${inr(sq.delta)} from quote edits` : ''].filter(Boolean);
-          return kpi(`Project profit (${pct(f.realPct)} on cost)`, inr(f.profit), '#10b981', notes.join(' · ') || `${t.profitPct}% margin; IP and AI at cost`);
+          return kpi(`Project profit (${pct(f.realPct)} on cost)`, inr(f.profit), '#10b981', notes.join(' · ') || `${pct(t.profitPct)} margin; IP and AI at cost`);
         })()}
         ${kpi('Monthly burn rate', inr(t.burnMo), '#ffffff', `Average · busiest month M${t.burnPeakMonth} at ${inr(t.burnPeak)}`)}
       </div>
