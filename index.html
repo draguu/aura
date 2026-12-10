@@ -1843,6 +1843,66 @@ textarea.form-control {
   line-height: 1.45;
 }
 
+.pp-tabs {
+  margin-bottom: 16px;
+  max-width: 420px;
+}
+
+.pp-btable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.pp-btable th {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-align: right;
+  padding: 0 6px 6px;
+  border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
+}
+
+.pp-btable td {
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.pp-btable th:first-child,
+.pp-btable td:first-child {
+  text-align: left;
+  padding-left: 0;
+  white-space: normal;
+}
+
+.pp-btable td:last-child,
+.pp-btable th:last-child {
+  padding-right: 0;
+  font-weight: 600;
+}
+
+.pp-btable tr.total td {
+  font-weight: 700;
+  border-bottom: none;
+}
+
+.pp-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 0.875rem;
+}
+
+.pp-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
 .pp-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr);
@@ -6363,6 +6423,139 @@ function finalFigures(t, sp) {
   };
 }
 
+// ── BUILD FROM BUDGET ────────────────────────────────────────────────────────
+// Turns a cost budget for the team, the studio overhead and the audio into a
+// team, overhead amounts and audio amounts, using the plan's project and
+// schedule. Amounts are what the studio spends; the price adds the margin.
+const AUDIO_SHARES = { music: 40, sfx: 25, mix: 15, vo: 20 };
+const AUDIO_PART_LABEL = { music: 'Background score', sfx: 'Sound design', mix: 'Mix and mastering', vo: 'Voice-over artists' };
+
+function planTeam(p, budget, withFounder) {
+  const tmpl = role => TEMPLATES.find(t => t.role === role);
+  const make = role => {
+    const t = tmpl(role);
+    return Object.assign({ id: newMemberId(), role, salary: t.salary, count: 1, isAnim: t.isAnim, enabled: true }, defaultSchedule(p, role));
+  };
+  const team = [];
+  let left = budget;
+  const count = role => (team.find(m => m.role === role) || { count: 0 }).count;
+  const add = role => {
+    const m = team.find(x => x.role === role);
+    const cost = (m || make(role)).salary * memberMonths(p, m || make(role));
+    if (cost > left) return false;
+    if (m) m.count += 1; else team.push(make(role));
+    left -= cost;
+    return true;
+  };
+
+  // A small core crew first, in order of need
+  ['Founder / Director', 'Lead Animator', 'Jr. Animator', 'Storyboard Artist', 'Writer / Scriptwriter',
+   'Character Designer', '3D Modeler', 'Rigging Artist', 'Lighting Artist', 'Compositor', 'Editor', 'Production Coordinator']
+    .filter(r => withFounder || r !== 'Founder / Director')
+    .forEach(add);
+
+  // Then grow around the animators, keeping support roles in proportion
+  for (let guard = 0; guard < 1000; guard++) {
+    const anim = count('Jr. Animator') + count('Lead Animator');
+    const needs = [
+      ['Lead Animator', Math.ceil(anim / 5)],
+      ['3D Modeler', Math.ceil(anim / 6)],
+      ['Lighting Artist', Math.ceil(anim / 6)],
+      ['Compositor', Math.ceil(anim / 6)],
+      ['Texture Artist', Math.floor(anim / 8)],
+      ['Storyboard Artist', Math.ceil(anim / 8)],
+      ['Rigging Artist', Math.ceil(anim / 10)],
+      ['Editor', Math.ceil(anim / 12)],
+      ['Art Director', anim >= 10 ? 1 : 0]
+    ];
+    const next = needs.find(([r, n]) => count(r) < n);
+    const role = next ? next[0] : 'Jr. Animator';
+    if (add(role)) continue;
+    if (role !== 'Jr. Animator' && add('Jr. Animator')) continue;
+    break;
+  }
+
+  // Spread what is left as a salary rise (founders stay as they are)
+  const scalable = team.filter(m => !isFounder(m.role)).reduce((s, m) => s + m.salary * m.count * memberMonths(p, m), 0);
+  if (left > 0 && scalable > 0) {
+    const factor = 1 + left / scalable;
+    team.forEach(m => { if (!isFounder(m.role)) m.salary = Math.floor(m.salary * factor / 500) * 500; });
+  }
+  const total = team.reduce((s, m) => s + m.salary * m.count * memberMonths(p, m), 0);
+  return { team, total, left: budget - total };
+}
+
+function planOverhead(p, budget, personMonths) {
+  const dl = Math.max(1, p.deadlineMonths);
+  const pcCap = personMonths > 0 ? Math.floor(budget * 0.35 / personMonths / 100) * 100 : 0;
+  const pc = Math.min(p.overheadPcRent > 0 ? p.overheadPcRent : 2500, pcCap);
+  const rest = budget - pc * personMonths;
+  const space = Math.max(0, Math.floor(rest * 0.65 / dl / 500) * 500);
+  const other = Math.max(0, Math.floor((rest - space * dl) / dl / 100) * 100);
+  const total = pc * personMonths + (space + other) * dl;
+  return { space, pc, other, total, left: budget - total };
+}
+
+function planAudio(budget, parts) {
+  const keys = Object.keys(AUDIO_SHARES).filter(k => parts[k]);
+  if (!keys.length) return { amounts: {}, total: 0, left: budget };
+  const share = keys.reduce((s, k) => s + AUDIO_SHARES[k], 0);
+  const amounts = {};
+  let acc = 0;
+  keys.forEach((k, i) => {
+    amounts[k] = i === keys.length - 1 ? budget - acc : Math.floor(budget * AUDIO_SHARES[k] / share / 1000) * 1000;
+    acc += amounts[k];
+  });
+  return { amounts, total: budget, left: 0 };
+}
+
+/** The plan with the builder's result laid in. Empty budgets leave that part as it is. */
+function applyBudget(base, b) {
+  const p = JSON.parse(JSON.stringify(base));
+  const result = { team: null, overhead: null, audio: null };
+  // Amounts typed as the client price are turned back into cost: team and
+  // overhead carry the profit margin, audio its own markup when it is quoted
+  // separately (otherwise the margin too)
+  const margin = 1 + (p.toggleProfit ? p.profitPct : 0) / 100;
+  const audioMarkup = 1 + (p.clientAudioAtCost ? 0 : Math.max(0, p.clientAudioMarkupPct || 0)) / 100;
+  const asPrice = b.mode === 'price';
+  const cost = {
+    team: asPrice ? Math.floor(b.team / margin) : b.team,
+    overhead: asPrice ? Math.floor(b.overhead / margin) : b.overhead,
+    audio: asPrice ? Math.floor(b.audio / (p.audioSeparate ? audioMarkup : margin)) : b.audio
+  };
+  result.cost = cost;
+  if (cost.team > 0) {
+    result.team = planTeam(p, cost.team, b.founder);
+    p.team = result.team.team;
+    p.toggleTeam = true;
+    p.quoteSalaries = {};
+  }
+  // Client-price mode: what the team could not use goes to overhead, so the
+  // total still lands on the typed amounts
+  if (asPrice && result.team && result.team.left > 0 && cost.overhead > 0) cost.overhead += result.team.left;
+  if (cost.overhead > 0) {
+    const active = p.toggleTeam ? p.team.filter(m => m.enabled !== false) : [];
+    const pm = active.reduce((s, m) => s + m.count * memberMonths(p, m), 0);
+    result.overhead = planOverhead(p, cost.overhead, pm);
+    Object.assign(p, {
+      toggleOverhead: true, toggleRentSpace: true, toggleRentPc: result.overhead.pc > 0, toggleRentExtra: true,
+      overheadSpaceRent: result.overhead.space, overheadPcRent: result.overhead.pc, overheadExtra: result.overhead.other
+    });
+  }
+  if (cost.audio > 0) {
+    result.audio = planAudio(cost.audio, b.parts);
+    const a = result.audio.amounts;
+    p.toggleAudio = true;
+    p.toggleSongs = false;
+    [['music', 'toggleMusic'], ['sfx', 'toggleSfx'], ['mix', 'toggleMix'], ['vo', 'toggleVo']].forEach(([k, tk]) => {
+      p[tk] = a[k] > 0;
+      if (a[k] > 0) { p[k + 'Mode'] = 'fixed'; p[k + 'FixedAmt'] = a[k]; }
+    });
+  }
+  return { plan: p, result };
+}
+
 // ── MODULE STATE ─────────────────────────────────────────────────────────────
 let state = defaults();
 let initialized = false;
@@ -6755,6 +6948,14 @@ function shellHtml() {
         </div>
       </div>
 
+      <div class="pp-seg pp-tabs" role="tablist">
+        <button type="button" data-act="tab" data-tab="calc" class="active" role="tab">Calculator</button>
+        <button type="button" data-act="tab" data-tab="build" role="tab">Build from budget</button>
+      </div>
+
+      <div data-panel="build" hidden>${builderHtml()}</div>
+
+      <div data-panel="calc">
       <div class="pp-grid">
         <div class="pp-col">
           ${section('project', 'Project', project, true)}
@@ -6773,12 +6974,57 @@ function shellHtml() {
         <h3>Saved plans</h3>
         <div id="ppSaved"></div>
       </div>
+      </div>
 
       <div class="pp-bar">
         <div><span>Cost</span><strong data-out="barCost"></strong></div>
         <div><span>Selling price</span><strong class="accent" data-out="barSell"></strong></div>
         <button type="button" class="btn btn-secondary btn-sm" data-act="to-summary">Summary</button>
       </div>
+    </div>`;
+}
+
+function builderHtml() {
+  const money = (key, label) => `<label class="pp-field"><span>${label}</span><input type="number" inputmode="decimal" class="form-control" data-b="${key}" min="0" step="any" placeholder="Leave empty to keep as is"></label>`;
+  return `
+    <div class="pp-grid">
+      <div class="pp-col">
+        <div class="pp-card pp-sec" style="padding:20px;display:flex;flex-direction:column;gap:14px;">
+          <div>
+            <div class="pp-row-title">Your budget for each part</div>
+            <div class="pp-hint">Type an amount for each part. A team, overhead and audio are built to match, using the project and schedule from the Calculator tab.</div>
+          </div>
+          <div class="pp-hint" data-out="bScope"></div>
+          <div>
+            <div class="pp-hint" style="margin-bottom:6px;">These amounts are</div>
+            <div class="pp-seg" data-bmode>
+              <button type="button" data-act="b-mode" data-mode="price" class="active">What the client pays</button>
+              <button type="button" data-act="b-mode" data-mode="cost">What I spend</button>
+            </div>
+            <div class="pp-hint" data-out="bModeHint" style="margin-top:6px;"></div>
+          </div>
+          ${money('team', 'Production team (₹)')}
+          <div class="pp-checks"><label><input type="checkbox" data-b="founder" checked> Include a Founder / Director (₹1 L/month, full run)</label></div>
+          ${money('overhead', 'Studio overhead (₹)')}
+          ${money('audio', 'Music and sound (₹)')}
+          <div>
+            <div class="pp-hint" style="margin-bottom:6px;">Audio parts to include</div>
+            <div class="pp-checks">
+              ${Object.keys(AUDIO_PART_LABEL).map(k => `<label><input type="checkbox" data-b="part" data-part="${k}" checked> ${AUDIO_PART_LABEL[k]}</label>`).join('')}
+            </div>
+          </div>
+          <button type="button" class="pp-link" data-act="b-current">Fill in the current plan's amounts</button>
+        </div>
+      </div>
+      <aside class="pp-side">
+        <div class="pp-card pp-summary">
+          <div class="pp-row">
+            <div class="pp-row-title">Preview</div>
+            <button type="button" class="btn btn-primary btn-sm" data-act="b-apply">Apply to plan</button>
+          </div>
+          <div data-out="bPreview"></div>
+        </div>
+      </aside>
     </div>`;
 }
 
@@ -6898,6 +7144,154 @@ function onAddl(el, committed) {
     if (committed && x.months) el.value = Math.min(x.months, state.deadlineMonths - clamp(x.startMonth || 1, 1, state.deadlineMonths) + 1);
   }
   render();
+}
+
+// ── BUILD FROM BUDGET: UI ────────────────────────────────────────────────────
+let activeTab = 'calc';
+const builder = { mode: 'price', team: 0, overhead: 0, audio: 0, founder: true, parts: { music: true, sfx: true, mix: true, vo: true } };
+const hasBudget = () => builder.team > 0 || builder.overhead > 0 || builder.audio > 0;
+
+function showTab(tab) {
+  activeTab = tab;
+  root.querySelectorAll('[data-act="tab"]').forEach(b => {
+    const on = b.dataset.tab === tab;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  root.querySelectorAll('[data-panel]').forEach(el => { el.hidden = el.dataset.panel !== tab; });
+  if (tab === 'build') renderBuilder();
+}
+
+function renderBuilder() {
+  const t0 = compute(state);
+  out('bScope', `${t0.isSeries ? `${state.episodes} × ${state.epMins} min` : `${t0.totalMins} min movie`} · ${plural(t0.dl, 'month')}` +
+    (state.togglePreProd ? ` · pre-production M1–M${state.preProdMonths}, production from M${t0.productionStart}` : '') + '. Change these in the Calculator tab.');
+  const m = state.toggleProfit ? state.profitPct : 0;
+  out('bModeHint', builder.mode === 'price'
+    ? `Team and overhead are divided by your ${m}% margin to get the cost budget${state.audioSeparate ? `; audio by its ${state.clientAudioAtCost ? 0 : state.clientAudioMarkupPct}% markup` : ''}. AI, IP and additional items are added on top as before.`
+    : `Your ${m}% margin is added on top for the client price.`);
+  const applyBtn = root.querySelector('[data-act="b-apply"]');
+  if (!hasBudget()) {
+    applyBtn.disabled = true;
+    out('bPreview', '<div class="pp-empty">Type a budget for at least one part to see the team and amounts it builds.</div>', true);
+    return;
+  }
+  const { plan, result } = applyBudget(state, builder);
+  const t = compute(plan);
+  const sp = clientSplit(plan, t);
+  applyBtn.disabled = false;
+  const blocks = [];
+
+  if (result.team) {
+    const r = result.team;
+    const rows = r.team.map(m => {
+      const start = memberStart(plan, m), mo = memberMonths(plan, m);
+      return `<tr><td>${esc(m.role)}</td><td>${m.count}</td><td>${inrFull(m.salary)}</td><td>M${start}–M${start + mo - 1}</td><td>${inr(m.salary * m.count * mo)}</td></tr>`;
+    }).join('');
+    blocks.push(`
+      <div class="pp-sub">
+        <div class="pp-row"><span class="pp-row-title">Production team</span><span class="pp-hint">${plural(r.team.reduce((s, m) => s + m.count, 0), 'person').replace('persons', 'people')}</span></div>
+        ${r.team.length ? `<table class="pp-btable">
+          <thead><tr><th>Role</th><th>People</th><th>₹ / month</th><th>Months</th><th>Total</th></tr></thead>
+          <tbody>${rows}<tr class="total"><td>Team total</td><td></td><td></td><td></td><td>${inrFull(r.total)}</td></tr></tbody>
+        </table>` : '<div class="pp-empty">This budget is too small for even one person for their months.</div>'}
+        <div class="pp-hint">Cost budget ${inrFull(result.cost.team)}${builder.mode === 'price' ? ` (from ${inrFull(builder.team)} client price)` : ''}${r.left > 0 ? ` · ${inrFull(r.left)} left over after rounding salaries` : ''}.</div>
+      </div>`);
+  }
+  if (result.overhead) {
+    const o = result.overhead;
+    blocks.push(`
+      <div class="pp-sub">
+        <div class="pp-row"><span class="pp-row-title">Studio overhead</span><span class="pp-hint">cost budget ${inrFull(result.cost.overhead)}</span></div>
+        <table class="pp-btable"><tbody>
+          <tr><td>Space rent</td><td>${inrFull(o.space)} / month × ${t.dl}</td><td>${inrFull(o.space * t.dl)}</td></tr>
+          <tr><td>PC rent</td><td>${inrFull(o.pc)} / person × ${t.personMonths} person-months</td><td>${inrFull(o.pc * t.personMonths)}</td></tr>
+          <tr><td>Other expenses</td><td>${inrFull(o.other)} / month × ${t.dl}</td><td>${inrFull(o.other * t.dl)}</td></tr>
+          <tr class="total"><td>Overhead total</td><td></td><td>${inrFull(o.total)}</td></tr>
+        </tbody></table>
+        ${o.left > 0 ? `<div class="pp-hint">${inrFull(o.left)} left over after rounding the monthly amounts.</div>` : ''}
+      </div>`);
+  }
+  if (result.audio) {
+    const a = result.audio.amounts;
+    const keys = Object.keys(a);
+    blocks.push(`
+      <div class="pp-sub">
+        <div class="pp-row"><span class="pp-row-title">Music and sound</span><span class="pp-hint">cost budget ${inrFull(result.cost.audio)}</span></div>
+        ${keys.length ? `<table class="pp-btable"><tbody>
+          ${keys.map(k => `<tr><td>${AUDIO_PART_LABEL[k]}</td><td>${inrFull(a[k])}</td></tr>`).join('')}
+          <tr class="total"><td>Audio total</td><td>${inrFull(result.audio.total)}</td></tr>
+        </tbody></table>` : '<div class="pp-empty">Pick at least one audio part.</div>'}
+      </div>`);
+  }
+
+  let pace = '';
+  if (t.animCount > 0) {
+    const v = t.secsPerAnim;
+    pace = `<div class="pp-note">Animation pace: <strong>${v.toFixed(1)}s</strong> per animator per day. ` +
+      (v > 15 ? '<span class="bad">Very high crunch; raise the team budget or extend the schedule.</span>'
+        : v > 8 ? '<span class="warn">Mid-level crunch.</span>' : '<span class="good">Comfortable pace.</span>') + '</div>';
+  }
+  if (builder.mode === 'price') {
+    // Compare with the quote as the proposal shows it (with or without a profit line)
+    const showProfit = plan.proposalShowProfit !== false;
+    const shown = clientSplit(showProfit ? plan : Object.assign({}, plan, { clientProfitPct: 0, _hideProfit: true }), t);
+    const q = k => { const l = k === 'audio' ? (shown.addon || shown.lines.find(x => x.key === 'audio')) : shown.lines.find(x => x.key === k); return l ? l.quote : 0; };
+    const typed = [['team', 'Production team'], ['overhead', 'Studio overhead'], ['audio', 'Music and sound']].filter(([k]) => builder[k] > 0);
+    const typedSum = typed.reduce((s, [k]) => s + builder[k], 0);
+    const quoteSum = typed.reduce((s, [k]) => s + q(k), 0) + (showProfit ? shown.profit : 0);
+    blocks.push(`
+      <div class="pp-sub">
+        <div class="pp-row-title">On the client proposal</div>
+        <table class="pp-btable">
+          <thead><tr><th>Part</th><th>You typed</th><th>Proposal</th></tr></thead>
+          <tbody>${typed.map(([k, label]) => `<tr><td>${label}</td><td>${inrFull(builder[k])}</td><td>${inrFull(q(k))}</td></tr>`).join('')}
+          ${showProfit ? `<tr><td>Studio profit line</td><td>—</td><td>${inrFull(shown.profit)}</td></tr>` : ''}
+          <tr class="total"><td>Together</td><td>${inrFull(typedSum)}</td><td>${inrFull(quoteSum)}</td></tr></tbody>
+        </table>
+        <div class="pp-hint">The total matches${Math.abs(typedSum - quoteSum) >= 1 ? ` within ${inrFull(Math.abs(typedSum - quoteSum))} (rounding of salaries and rents)` : ''}. How it is split between team and overhead follows the quote settings (salary rise cap, coordinator)${showProfit ? ' and the profit shown to the client' : ''}, so single lines can differ. AI, IP and additional items are extra.</div>
+      </div>`);
+  }
+  blocks.push(`
+    <div class="pp-sub">
+      <div class="pp-line"><span>Production cost with this</span><strong>${inr(t.baseCost)}</strong></div>
+      <div class="pp-line"><span>Client price</span><strong>${inr(sp.total)}</strong></div>
+      ${sp.addon ? `<div class="pp-hint">+ ${inr(sp.addon.quote)} audio add-on</div>` : ''}
+      <div class="pp-hint">Was ${inr(compute(state).baseCost)} cost and ${inr(clientSplit(state, compute(state)).total)} price. Project, schedule, AI, IP and additional items stay as they are.</div>
+      ${pace}
+    </div>`);
+  out('bPreview', blocks.join(''), true);
+}
+
+function onBuilder(el) {
+  const k = el.dataset.b;
+  if (k === 'founder') builder.founder = el.checked;
+  else if (k === 'part') builder.parts[el.dataset.part] = el.checked;
+  else { const n = parseFloat(el.value); builder[k] = n > 0 ? n : 0; }
+  renderBuilder();
+}
+
+function fillBuilderFromPlan() {
+  const t = compute(state);
+  builder.team = Math.round(t.teamCost);
+  builder.overhead = Math.round(t.overheadTotal);
+  builder.audio = Math.round(t.audio);
+  ['team', 'overhead', 'audio'].forEach(k => {
+    const el = root.querySelector(`[data-b="${k}"]`);
+    el.value = builder[k] > 0 ? builder[k] : '';
+  });
+  renderBuilder();
+}
+
+function applyBuilder() {
+  if (!hasBudget()) return;
+  // PC rent is already per person here, so normalize must not convert it
+  state = normalize(Object.assign(applyBudget(state, builder).plan, { overheadPcRentPerUser: true }));
+  openMembers.clear();
+  rebuild();
+  showTab('calc');
+  root.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  toast('Budget applied to the plan');
 }
 
 // ── RENDERING ────────────────────────────────────────────────────────────────
@@ -7461,6 +7855,8 @@ function onInput(e) {
     onQuoteInput(el, committed);
   } else if (el.dataset.x) {
     onAddl(el, committed);
+  } else if (el.dataset.b) {
+    onBuilder(el);
   }
 }
 
@@ -7535,6 +7931,14 @@ function onClick(e) {
   const id = actEl.dataset.id;
   switch (actEl.dataset.act) {
     case 'add-member': addMember(); break;
+    case 'tab': showTab(actEl.dataset.tab); break;
+    case 'b-current': fillBuilderFromPlan(); break;
+    case 'b-mode':
+      builder.mode = actEl.dataset.mode;
+      root.querySelectorAll('[data-act="b-mode"]').forEach(b => b.classList.toggle('active', b.dataset.mode === builder.mode));
+      renderBuilder();
+      break;
+    case 'b-apply': applyBuilder(); break;
     case 'addl-add':
       state.extraCosts.push({ id: newMemberId(), name: '', type: 'monthly', amount: 0, startMonth: 1, months: null, markup: true, enabled: true });
       buildAddl();
