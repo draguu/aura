@@ -6178,8 +6178,11 @@ function memberItem(label, count, mo, salary, cost, edited) {
  * The client quote. The automatic split (clientSplitBase) is built first,
  * without any "Edit quote" changes. The edits are then laid on top: edited
  * salaries and line amounts replace their figures, and extra roles and items
- * are added in their departments. The profit line stays the same, so
- * whatever the edits add goes straight onto the total, as extra profit.
+ * are added in their departments. The total never moves away from what the
+ * profit margin gives: whatever the edits add or take away is balanced in
+ * Studio overhead and the team members that were not edited. Studio overhead
+ * is never shown above the production team; anything over that goes into
+ * team salaries instead. Only "round the total up" raises the total.
  */
 function clientSplit(p, t) {
   const base = clientSplitBase(Object.assign({}, p, { quoteLines: {}, quoteSalaries: {}, quoteRoles: [], quoteExtras: [] }), t);
@@ -6263,7 +6266,61 @@ function clientSplit(p, t) {
     }
   });
 
-  // 4. Round the total up to a round figure; the difference goes into Studio overhead
+  // Team members whose quoted salary can move: not edited, not founders,
+  // plus the automatic coordinator. Founders are used only when there is
+  // no one else and money has to be added.
+  const teamLine = byKey.team;
+  const overheadAutoNow = !has('overhead');
+  const shiftTeam = amount => {
+    if (!teamLine || !amount) return 0;
+    let items = teamLine.items.filter(i => (i.flex || i.auto) && !i.edited);
+    if (!items.length && amount > 0) items = teamLine.items.filter(i => !i.edited && i.count > 0);
+    const weight = items.reduce((s, i) => s + i.quote, 0);
+    if (!items.length || weight <= 0) return 0;
+    let applied = 0;
+    items.forEach(i => {
+      const units = i.count * i.months;
+      if (units <= 0) return;
+      const perMonth = (amount * (i.quote / weight)) / units;
+      const step500 = Math.sign(perMonth) * Math.ceil(Math.abs(perMonth) / 500) * 500;
+      const salary = Math.max(0, i.salary + step500);
+      applied += (salary - i.salary) * units;
+      Object.assign(i, memberItem(i.label, i.count, i.months, salary, i.cost, false), { flex: i.flex, id: i.id, auto: i.auto });
+    });
+    teamLine.quote = sumItems(teamLine);
+    return applied;
+  };
+
+  // 4. Balance the edits so the total stays where the profit margin puts it
+  const mainSum = () => lines.reduce((s, l) => s + l.quote, 0);
+  let rest = base.subtotal - mainSum(); // > 0: money to place, < 0: money to take back
+  if (rest !== 0 && overheadAutoNow) {
+    const oh = lineFor('overhead', 'Studio overhead');
+    if (rest > 0) { oh.quote += rest; rest = 0; }
+    else { const take = Math.min(oh.quote, -rest); oh.quote -= take; rest += take; }
+  }
+  if (rest !== 0) {
+    rest -= shiftTeam(rest);
+    // Salaries move in steps of ₹500, so put the small difference back in overhead
+    if (rest !== 0 && overheadAutoNow) {
+      const oh = lineFor('overhead', 'Studio overhead');
+      const move = rest > 0 ? rest : -Math.min(oh.quote, -rest);
+      oh.quote += move;
+      rest -= move;
+    }
+  }
+
+  // Studio overhead is never shown above the production team: half the gap
+  // moves into team salaries, so the two meet
+  const capOverhead = () => {
+    const oh = byKey.overhead;
+    if (!overheadAutoNow || !oh || !teamLine || oh.quote <= teamLine.quote) return;
+    const moved = shiftTeam(Math.ceil((oh.quote - teamLine.quote) / 2));
+    oh.quote -= Math.min(Math.max(0, moved), oh.quote);
+  };
+  capOverhead();
+
+  // 5. Round the total up to a round figure; the difference goes into Studio overhead
   const step = ROUND_STEPS.includes(Number(p.roundStep)) ? Number(p.roundStep) : 0;
   let roundAdj = 0;
   if (step > 0) {
@@ -6273,6 +6330,7 @@ function clientSplit(p, t) {
       const oh = lineFor('overhead', 'Studio overhead');
       oh.quote += roundAdj;
       oh.rounded = roundAdj;
+      capOverhead();
     }
   }
 
@@ -6283,7 +6341,10 @@ function clientSplit(p, t) {
     .sort((a, b) => rank(a[0].key) - rank(b[0].key) || a[1] - b[1]).map(x => x[0]);
 
   const subtotal = lines.reduce((s, l) => s + l.quote, 0);
-  const profit = base.profit;
+  // The profit line takes up any rupees left over from rounding salaries; if
+  // the edits can't be balanced at all (say, overhead typed in and no team
+  // to absorb them), the total moves as a last resort
+  const profit = Math.max(0, base.total + roundAdj - subtotal);
   const total = subtotal + profit;
   const deltaMain = total - base.total;
   const deltaAddon = addon ? addon.quote - base.addon.quote : 0;
@@ -7804,7 +7865,7 @@ function render() {
   out('sell', inr(sp.total));
   out('sellExact', inrFull(sp.total));
   out('sellSub', `${inrUnit(perMinQ)} per minute${perEpQ ? ' · ' + inr(perEpQ) + ' per episode' : ''}${sp.addon ? ', without audio' : ''}` +
-    (sp.delta ? ` · includes ${inr(sp.delta)} from quote edits` : ''));
+    (Math.abs(sp.delta - (sp.roundAdj || 0)) >= 1 ? ` · ${sp.delta - (sp.roundAdj || 0) > 0 ? 'includes' : 'less'} ${inr(Math.abs(sp.delta - (sp.roundAdj || 0)))} from quote edits` : ''));
   const f = finalFigures(t, sp);
   out('cost', inr(t.baseCost));
   out('profit', inr(f.profit));
@@ -7870,7 +7931,12 @@ function render() {
     `<tr class="sub"><td>Subtotal</td><td>${inr(t.baseCostMain)}</td><td>${inr(sp.subtotal)}</td></tr>` +
     `<tr class="profit"><td>Profit (${pct(Math.round(sp.showPct))})</td><td>${inr(sp.realProfit)}</td><td>${inr(sp.profit)}</td></tr>` +
     `<tr class="total"><td>${sp.addon ? 'Total without audio' : 'Total'}</td><td>${inr(t.sellMain + sp.deltaMain)}</td><td>${inr(sp.total)}</td></tr>` + addonHtml, true);
-  const editsNote = sp.edits ? ` Amounts you edited are in purple${sp.delta ? `; your edits add ${inrFull(sp.delta)} to the total` : ''}.` : '';
+  const editDelta = sp.deltaMain - (sp.roundAdj || 0) + sp.deltaAddon;
+  const ohQ = (sp.lines.find(l => l.key === 'overhead') || { quote: 0 }).quote;
+  const teamQ = (sp.lines.find(l => l.key === 'team') || { quote: 0 }).quote;
+  const ohWarn = !sp.overheadAuto && ohQ > teamQ
+    ? ` <span class="warn">The Studio overhead you typed (${inrFull(ohQ)}) is more than the production team (${inrFull(teamQ)}). Lower it, or clear it so the quote keeps overhead below the team.</span>` : '';
+  const editsNote = ohWarn + (sp.edits ? ` Amounts you edited are in purple; the rest of the quote was rebalanced so the total and your profit margin stay the same${Math.abs(editDelta) >= 1 ? `, except ${inrFull(Math.abs(editDelta))} that could not be balanced (clear the Studio overhead amount to let it absorb edits)` : ''}.` : '');
   out('splitNote', t.baseCost <= 0 && !sp.edits ? '' : !sp.exact && sp.baseRealPct < sp.askPct
     ? `<span class="warn">Your real profit is only ${pct(sp.baseRealPct)} on costs, so the quote can't show ${pct(sp.askPct)}.</span> Founder salaries, AI and IP stay at real cost, so the most it can show is ${pct(Math.round(sp.showPct * 10) / 10)}. Raise your profit margin or lower the profit shown.${editsNote}`
     : !sp.exact
