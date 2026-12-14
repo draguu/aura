@@ -3329,6 +3329,10 @@ textarea.form-control {
   flex: 1 1 280px;
 }
 
+.pp-modal-opt[hidden] {
+  display: none;
+}
+
 .pp-modal-opt {
   display: inline-flex;
   align-items: center;
@@ -5678,6 +5682,9 @@ function defaults() {
     clientSalaryCapPct: 50,
     proposalMode: 'normal',
     proposalShowProfit: true,
+    // Detailed proposal: list the AI and AI VO items under their lines
+    proposalAiDetails: true,
+    proposalAiVoDetails: true,
     quoteLines: {},
     quoteSalaries: {},
     quoteRoles: [],
@@ -8663,7 +8670,10 @@ function clientSheet(t) {
       const people = l.items.reduce((n, x) => n + x.count, 0);
       sub = `${splitPlural(people, 'artist', 'artists')} · ${splitPlural(l.items.length, 'role', 'roles')}`;
     }
-    const items = detailed && l.items && l.items.length ? l.items.map(x => itemRow(x.label, x.detail, x.quote)).join('') : '';
+    // AI and AI VO items can be left out; their line and amount stay
+    const hideItems = (l.key === 'ai' && s.proposalAiDetails === false) || (l.key === 'aivo' && s.proposalAiVoDetails === false);
+    if (hideItems) sub = l.key === 'ai' ? 'AI video generation and tools' : 'AI voice generation';
+    const items = detailed && !hideItems && l.items && l.items.length ? l.items.map(x => itemRow(x.label, x.detail, x.quote)).join('') : '';
     return `
       <div style="padding:14px 0;border-top:1px solid ${P.line};">
         <div style="display:flex;align-items:center;gap:14px;">
@@ -8961,7 +8971,13 @@ function openExport(kind) {
       </div>
       <label class="pp-modal-opt"><span>Show studio profit</span>
         <span class="pp-switch"><input type="checkbox" data-proposal-profit ${state.proposalShowProfit !== false ? 'checked' : ''} aria-label="Show studio profit on the proposal"><span></span></span>
-      </label></div>` : ''}
+      </label>
+      ${t.ai.inr > 0 ? `<label class="pp-modal-opt" data-detailed-only><span>Show AI details</span>
+        <span class="pp-switch"><input type="checkbox" data-proposal-opt="proposalAiDetails" ${state.proposalAiDetails !== false ? 'checked' : ''} aria-label="Show AI details on the detailed proposal"><span></span></span>
+      </label>` : ''}
+      ${t.aiVo.on && t.aiVo.inr > 0 ? `<label class="pp-modal-opt" data-detailed-only><span>Show AI VO details</span>
+        <span class="pp-switch"><input type="checkbox" data-proposal-opt="proposalAiVoDetails" ${state.proposalAiVoDetails !== false ? 'checked' : ''} aria-label="Show AI VO details on the detailed proposal"><span></span></span>
+      </label>` : ''}</div>` : ''}
       <div class="pp-modal-body">${kind === 'client' ? clientSheet(t) : internalSheet(t)}</div>
       <div class="pp-modal-foot">
         <button type="button" class="btn btn-secondary" data-export="jpg">Download image</button>
@@ -8970,8 +8986,10 @@ function openExport(kind) {
     </div>`;
 
   modal.addEventListener('change', e => {
-    if (!e.target.matches('[data-proposal-profit]')) return;
-    state.proposalShowProfit = e.target.checked;
+    const opt = e.target.dataset.proposalOpt;
+    if (opt) state[opt] = e.target.checked;
+    else if (e.target.matches('[data-proposal-profit]')) state.proposalShowProfit = e.target.checked;
+    else return;
     modal.querySelector('.pp-modal-body').innerHTML = clientSheet(compute(state));
     queueDraftSave();
   });
@@ -9000,6 +9018,8 @@ function syncProposalTabs(modal) {
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
+  // The AI detail switches only matter on the detailed proposal
+  modal.querySelectorAll('[data-detailed-only]').forEach(el => { el.hidden = state.proposalMode !== 'detailed'; });
 }
 
 function onExportKey(e) {
